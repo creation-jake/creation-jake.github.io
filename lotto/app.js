@@ -514,6 +514,7 @@ async function startRemote(mine) {
   }
   try {
     const [remote, sync] = await Promise.all([import('./remote.js'), import('./sync-core.js')]);
+    if (mine !== startCount) return;
     const site = {
       fetchAround: remote.fetchAround,
       fetchOlder: remote.fetchOlder,
@@ -559,16 +560,20 @@ async function startRemote(mine) {
   }
 }
 
-// 새로 받은 공식 기록을 쓴다. 마지막 회차가 바뀌면, 직접 넣기 칸에 치던 값은 다른 회차 것이므로 비운다.
+// 새로 받은 공식 기록을 쓴다. 직접 넣기 칸이 가리키는 회차(직접 넣은 것까지 합친 마지막 회차의 다음)가
+// 바뀌었을 때만, 치던 값을 비운다(다른 회차의 번호가 되기 때문).
 function adopt(history, pending) {
-  const before = state.official.length ? state.official[state.official.length - 1][0] : 0;
+  const targetBefore = state.draws.length ? lastNo() + 1 : null;
   useHistory(history);
   state.pending = pending;
-  if (history.draws[history.draws.length - 1][0] !== before) {
+  state.blocked = false;
+  recompute();
+  if (targetBefore !== null && lastNo() + 1 !== targetBefore) {
     state.draft = ['', '', '', '', '', ''];
     state.formError = '';
   }
-  showAll();
+  renderAll();
+  route();
 }
 
 async function start(saved = {}) {
