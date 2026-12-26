@@ -169,10 +169,15 @@ export function sample(items, k, randInt) {
   return a.slice(0, k);
 }
 
-// 풀 10개로 서로 다른 게임 count개를 만든다. 각 게임은 오름차순 번호 6개.
-// 방식 A: 풀 안에서 6개.  방식 B: 풀에서 4개 + 풀을 뺀 나머지 35개에서 2개.
+// 고른 번호 10개(풀)로 서로 다른 게임 count개를 만든다. 각 게임은 오름차순 번호 6개.
+// 'pool': 고른 10개 안에서만 6개.
+// 'mix': 고른 10개에서 1개나 2개(게임마다 반반으로 정한다) + 나머지 35개에서 나머지.
+export const MIX_GAMES = 5; // 화면에 보이는 'mix' 게임 수
+export const STAT_GAMES = 5; // 화면에 보이는 'pool' 게임 수
+const MIX_MIN = 1;
+const MIX_MAX = 2;
 export function makeGames(poolNumbers, mode, count, randInt) {
-  if (mode !== 'A' && mode !== 'B') throw new Error(`모르는 방식이에요: ${mode}`);
+  if (mode !== 'pool' && mode !== 'mix') throw new Error(`모르는 방식이에요: ${mode}`);
   const pool = [...poolNumbers];
   const rest = NUMBERS.filter((n) => !pool.includes(n));
   const games = [];
@@ -180,7 +185,12 @@ export function makeGames(poolNumbers, mode, count, randInt) {
   let tries = 0;
   while (games.length < count) {
     if (++tries > count * 200) throw new Error('서로 다른 조합을 만들지 못했어요');
-    const picked = mode === 'A' ? sample(pool, 6, randInt) : [...sample(pool, 4, randInt), ...sample(rest, 2, randInt)];
+    let picked;
+    if (mode === 'pool') picked = sample(pool, 6, randInt);
+    else {
+      const fromPool = MIX_MIN + randInt(MIX_MAX - MIX_MIN + 1);
+      picked = [...sample(pool, fromPool, randInt), ...sample(rest, 6 - fromPool, randInt)];
+    }
     picked.sort((a, b) => a - b);
     const key = picked.join('-');
     if (seen.has(key)) continue;
@@ -334,10 +344,11 @@ export function cleanManual(entries, lastOfficial) {
   return [...byNo.values()].sort((a, b) => a.no - b.no);
 }
 
-// 저장해 둔 게임 10개가 지금 풀과 방식에 맞는지: 게임마다 1~45의 서로 다른 번호 6개가 오름차순이고,
-// 같은 게임이 없고, 방식 A는 6개 모두, 방식 B는 정확히 4개가 풀 번호여야 한다.
-export function gamesValid(games, poolNumbers, mode) {
-  if (!Array.isArray(games) || games.length !== 10) return false;
+// 저장해 둔 게임 count개가 지금 고른 10개와 방식에 맞는지: 게임마다 1~45의 서로 다른 번호 6개가 오름차순이고,
+// 같은 게임이 없고, 'pool'은 6개 모두, 'mix'는 1개나 2개가 고른 번호여야 한다.
+export function gamesValid(games, poolNumbers, mode, count) {
+  if (mode !== 'pool' && mode !== 'mix') return false;
+  if (!Array.isArray(games) || games.length !== count) return false;
   const seen = new Set();
   for (const g of games) {
     if (!Array.isArray(g) || g.length !== 6) return false;
@@ -346,7 +357,7 @@ export function gamesValid(games, poolNumbers, mode) {
       if (i > 0 && g[i - 1] >= g[i]) return false;
     }
     const inPool = g.filter((n) => poolNumbers.includes(n)).length;
-    if (inPool !== (mode === 'A' ? 6 : 4)) return false;
+    if (mode === 'pool' ? inPool !== 6 : inPool < MIX_MIN || inPool > MIX_MAX) return false;
     const key = g.join('-');
     if (seen.has(key)) return false;
     seen.add(key);
@@ -519,19 +530,101 @@ export function patternGamesValid(games, predicted, count = PATTERN_GAMES) {
   return true;
 }
 
-// 저장해 둔 게임(saved) 가운데 지금 기록에 맞지 않아 다시 뽑을 것을 이어 쓴 글자로 준다:
-// '' 없음, 'ab' 방식 1·2, 'p' 패턴 게임, 'abp' 모두.
+// ── 고르게 퍼뜨린 10게임(화면의 'AI 추천 조합') ───────────────────────────────
+// 과거 출현 횟수는 쓰지 않는다. 번호 45개를 모두 쓰고(30개는 한 번, 15개는 두 번), 어느 두 게임도
+// 번호가 2개 이상 겹치지 않게 한다. 게임마다 서로 다른 세 게임과 번호를 하나씩 나눠 쓴다.
+// 이렇게 하면 10게임 가운데 한 게임이라도 3개 이상 맞을 가능성이 무작위 10게임(21.4%)보다 높은 23.0%가 된다
+// (여러 게임이 함께 맞는 일이 줄어든 만큼이라, 1등 확률과 평균 당첨금은 그대로다).
+// 1~31번으로만 된 게임은 만들지 않는다: 당첨 번호가 모두 31 이하였던 회차에는 당첨 게임 수가 계산값보다 많았다.
+export const SPREAD_GAMES = 10;
+export const SPREAD_HIGH_FROM = 32; // 게임마다 이 번호 이상이 1개는 있어야 한다
+const SPREAD_SHARED = 3; // 게임마다 다른 게임과 나눠 쓰는 번호 수
+const SPREAD_TRIES = 2000; // 한 번에 조건이 맞을 가능성이 8%쯤이라, 정상 난수로는 이만큼 실패할 일이 없다
+const SPREAD_INDEXES = Array.from({ length: SPREAD_GAMES }, (_, i) => i);
+
+// 한 번 만들어 본다. 조건에 안 맞으면 null.
+// 세 번의 짝짓기로 만들 수 있는 모양만 나온다(규칙에 맞는 모든 모양을 똑같은 가능성으로 뽑는 것은 아니다).
+// 위 확률은 모양에 거의 좌우되지 않는다: 세 게임이 서로 번호를 나눠 쓰는 묶음 하나마다 64/8,145,060씩만 달라진다.
+// 또 '32 이상 1개 이상' 조건에 안 맞으면 버리기 때문에, 32 이상인 번호가 두 번 쓰는 번호가 될 가능성이 조금 더 높다
+// (한 번호로 두 게임의 조건을 채우기 때문). 당첨 확률과는 관계없다.
+function trySpread(randInt) {
+  // 게임 10개를 둘씩 짝짓기를 세 번 한다. 같은 짝이 두 번 나오면 그 두 게임이 번호 2개를 나눠 쓰게 되므로 버린다.
+  const pairs = [];
+  const seen = new Set();
+  for (let round = 0; round < SPREAD_SHARED; round++) {
+    const order = sample(SPREAD_INDEXES, SPREAD_GAMES, randInt);
+    for (let i = 0; i < SPREAD_GAMES; i += 2) {
+      const a = Math.min(order[i], order[i + 1]);
+      const b = Math.max(order[i], order[i + 1]);
+      const key = a * SPREAD_GAMES + b;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      pairs.push([a, b]);
+    }
+  }
+  // 번호 45개를 섞어, 앞의 15개는 짝마다 하나씩(두 게임이 함께 쓴다), 나머지 30개는 게임마다 3개씩 준다.
+  const numbers = sample(NUMBERS, MAX_NUMBER, randInt);
+  const games = SPREAD_INDEXES.map(() => []);
+  pairs.forEach(([a, b], i) => {
+    games[a].push(numbers[i]);
+    games[b].push(numbers[i]);
+  });
+  let next = pairs.length;
+  for (const g of games) {
+    while (g.length < PICKS) g.push(numbers[next++]);
+    g.sort((x, y) => x - y);
+  }
+  return games.every((g) => g[PICKS - 1] >= SPREAD_HIGH_FROM) ? games : null;
+}
+
+export function makeSpreadGames(randInt) {
+  for (let tries = 0; tries < SPREAD_TRIES; tries++) {
+    const games = trySpread(randInt);
+    if (games) return games;
+  }
+  throw new Error('서로 다른 조합을 만들지 못했어요');
+}
+
+// 저장해 둔 10게임이 위 규칙에 맞는지.
+export function spreadGamesValid(games) {
+  if (!Array.isArray(games) || games.length !== SPREAD_GAMES) return false;
+  const used = new Array(MAX_NUMBER + 1).fill(0);
+  for (const g of games) {
+    if (!Array.isArray(g) || g.length !== PICKS) return false;
+    for (let i = 0; i < PICKS; i++) {
+      if (!Number.isInteger(g[i]) || g[i] < 1 || g[i] > MAX_NUMBER) return false;
+      if (i > 0 && g[i - 1] >= g[i]) return false;
+      used[g[i]]++;
+    }
+    if (g[PICKS - 1] < SPREAD_HIGH_FROM) return false;
+  }
+  // 모든 번호를 한 번이나 두 번 쓴다(60칸이므로 30개는 한 번, 15개는 두 번이 된다)
+  for (let n = 1; n <= MAX_NUMBER; n++) if (used[n] !== 1 && used[n] !== 2) return false;
+  for (let i = 0; i < SPREAD_GAMES; i++) {
+    if (games[i].filter((n) => used[n] === 2).length !== SPREAD_SHARED) return false;
+    for (let j = i + 1; j < SPREAD_GAMES; j++) {
+      if (games[i].filter((n) => games[j].includes(n)).length > 1) return false;
+    }
+  }
+  return true;
+}
+
+// 저장해 둔 게임(saved) 가운데 지금 기록에 맞지 않아 다시 뽑을 묶음을 이어 쓴 글자로 준다('' 없음).
+// m: 고른 번호 1~2개 + 무작위 5게임, s: 고른 번호로만 5게임, w: 고르게 퍼뜨린 10게임, p: 패턴 5게임.
 // basis: 지금 마지막 회차, poolNumbers: 지금 고른 번호 10개, predicted: 지금 예상한 번호대별 개수.
-// 기준 회차가 다르면 모두 다시 뽑고, 같으면 방식 1·2와 패턴 게임을 따로 본다
-// (패턴 게임이 없던 때의 저장값도 방식 1·2의 20게임은 살리고, 직접 넣은 회차가 공식 기록으로 바뀌어
-// 회차 번호는 같은데 예상만 달라진 경우에는 패턴 게임만 다시 뽑는다).
+// 기준 회차가 다르면 모두 다시 뽑고, 같으면 묶음마다 따로 본다(구성을 바꾸기 전의 저장값은 패턴 게임만 살리고,
+// 직접 넣은 회차가 공식 기록으로 바뀌어 회차 번호는 같은데 예상만 달라진 경우에는 패턴 게임만 다시 뽑는다).
 // 저장해 둔 게임이 지금 10개·지금 예상으로도 만들 수 있는 게임이면 맞는 것으로 본다. 그래서 회차는 같고
 // 고른 10개만 달라졌을 때, 바뀐 번호가 하나도 안 든 게임들은 그대로 둔다(화면의 10개와 어긋나지 않는다).
 export function gamesToRedraw(saved, basis, poolNumbers, predicted) {
   const g = saved && typeof saved === 'object' && saved.basis === basis ? saved : null;
-  const poolFit = !!g && gamesValid(g.a, poolNumbers, 'A') && gamesValid(g.b, poolNumbers, 'B');
-  const patternFit = !!g && patternGamesValid(g.p, predicted);
-  return (poolFit ? '' : 'ab') + (patternFit ? '' : 'p');
+  if (!g) return 'mswp';
+  return (
+    (gamesValid(g.m, poolNumbers, 'mix', MIX_GAMES) ? '' : 'm') +
+    (gamesValid(g.s, poolNumbers, 'pool', STAT_GAMES) ? '' : 's') +
+    (spreadGamesValid(g.w) ? '' : 'w') +
+    (patternGamesValid(g.p, predicted) ? '' : 'p')
+  );
 }
 
 // 최근 k회에 같은 방법을 미리 썼다면 번호대별 개수가 얼마나 맞았는지 되돌아본다(최신 회차부터).

@@ -16,9 +16,13 @@ import {
   analyzePattern,
   reviewPattern,
   makePatternGames,
+  makeSpreadGames,
   gamesToRedraw,
   bandOf,
   BANDS,
+  MIX_GAMES,
+  STAT_GAMES,
+  SPREAD_GAMES,
   PATTERN_GAMES,
   PATTERN_WINDOW,
 } from './lotto-core.js';
@@ -31,7 +35,8 @@ const REMOTE = document.querySelector('meta[name="lotto:source"]')?.content === 
 const VIEWS = ['draw', 'stats', 'review'];
 const SLOTS = ['A', 'B', 'C', 'D', 'E'];
 const WINDOW_SHORT = ['전체', '100회', '30회', '10회'];
-const MODE_NAME = { a: '방식 1', b: '방식 2', p: '패턴 분석' };
+// 뽑아 두는 게임 묶음 네 가지
+const MODE_NAME = { m: '고른 번호 1~2개 + 무작위', s: '고른 번호로만', w: 'AI 추천 조합', p: '패턴 분석' };
 
 const $ = (id) => document.getElementById(id);
 const hot = window.claude?.hot;
@@ -68,11 +73,11 @@ const state = {
   review: [],
   pattern: null, // 번호대 패턴 분석(최근 1년으로 다음 회차의 번호대별 개수 예상)
   patternReview: null, // 지난 회차들에 같은 방법을 써 본 결과
-  games: null, // { basis, a, b, p, at }
+  games: null, // { basis, m, s, w, p, at }
   draft: ['', '', '', '', '', ''], // 직접 넣기 칸에 치던 값
   draftFor: null, // draft가 몇 회 번호인지(직접 넣기 칸이 가리키는 회차). 아직 모르면 null
   formError: '',
-  fresh: '', // 방금 다시 뽑은 것('a', 'b', 'p', 'abp'): 그릴 때 한 번만 움직임을 준다
+  fresh: '', // 방금 다시 뽑은 묶음('m', 's', 'w', 'p'를 이어 쓴 글자): 그릴 때 한 번만 움직임을 준다
   blocked: false, // 보여 줄 기록이 아직 없음(받는 중이거나 읽지 못함): 추첨 화면의 안내만 보여 준다
 };
 
@@ -102,14 +107,17 @@ async function loadOfficial() {
   return draws;
 }
 
-// which: 다시 뽑을 것('a' 방식 1, 'b' 방식 2, 'p' 패턴 분석)을 이어 쓴 글자. 비어 있는 것은 늘 새로 뽑는다.
-// 저장해 둔 게임이 지금 마지막 회차 기준이면 나머지는 그대로 두고, 아니면 모두 새로 뽑는다.
+// which: 다시 뽑을 묶음을 이어 쓴 글자('m' 고른 번호 1~2개 + 무작위, 's' 고른 번호로만, 'w' AI 추천 조합, 'p' 패턴 분석).
+// 비어 있는 묶음은 늘 새로 뽑는다. 저장해 둔 게임이 지금 마지막 회차 기준이면 나머지는 그대로 두고, 아니면 모두 새로 뽑는다.
+// (구성을 바꾸기 전에 저장한 방식 1·2 게임은 여기서 버려진다.)
 function drawGames(which, markFresh = true) {
   const pool = poolNumbers();
   const current = state.games && typeof state.games === 'object' && state.games.basis === lastNo();
-  const g = current ? { ...state.games } : { basis: lastNo(), a: null, b: null, p: null };
-  if (which.includes('a') || !g.a) g.a = makeGames(pool, 'A', 10, randInt);
-  if (which.includes('b') || !g.b) g.b = makeGames(pool, 'B', 10, randInt);
+  const old = current ? state.games : {};
+  const g = { basis: lastNo(), m: old.m ?? null, s: old.s ?? null, w: old.w ?? null, p: old.p ?? null };
+  if (which.includes('m') || !g.m) g.m = makeGames(pool, 'mix', MIX_GAMES, randInt);
+  if (which.includes('s') || !g.s) g.s = makeGames(pool, 'pool', STAT_GAMES, randInt);
+  if (which.includes('w') || !g.w) g.w = makeSpreadGames(randInt);
   if (which.includes('p') || !g.p) g.p = makePatternGames(state.pattern.predicted, PATTERN_GAMES, randInt);
   g.at = new Date().toISOString();
   state.games = g;
@@ -209,40 +217,71 @@ function poolHtml() {
     </section>`;
 }
 
+// 게임 한 줄. inside(고른 10개)를 주면 그 안에 없는 번호를 테두리만 있는 공으로 그린다.
+const gameRow = (g, i, inside = null) =>
+  `<li><span class="slot">${SLOTS[i % 5]}</span><span class="row">${g.map((n) => ball(n, inside && !inside.includes(n) ? 'out' : '')).join('')}</span></li>`;
+
+const actionsHtml = (kind) => `
+      <div class="actions">
+        <button class="btn" type="button" data-act="redraw" data-kind="${kind}" aria-label="${MODE_NAME[kind]} 번호 다시 뽑기">번호 다시 뽑기</button>
+        <button class="btn" type="button" data-act="copy" data-kind="${kind}" aria-label="${MODE_NAME[kind]} 번호 복사">번호 복사</button>
+      </div>
+      <p class="msg" id="msg-${kind}" aria-live="polite"></p>`;
+
+// 고른 번호 10개로 만드는 두 묶음: 'm' 1~2개만 섞기, 's' 고른 번호로만
 function gamesHtml(kind) {
-  const isA = kind === 'a';
+  const mixed = kind === 'm';
   const games = state.games[kind];
   const pool = poolNumbers();
   const fresh = state.fresh.includes(kind) ? ' fresh' : '';
+  return `
+    <section class="card" aria-labelledby="g${kind}-h">
+      <div class="card-head">
+        <h2 id="g${kind}-h">${MODE_NAME[kind]}<span class="range">${games.length}게임</span></h2>
+        <p class="hint">${
+          mixed
+            ? '고른 10개에서는 1~2개만 넣고, 나머지는 다른 번호 35개에서 무작위로 뽑아요. 테두리만 있는 공이 다른 35개에서 뽑은 번호예요.'
+            : '고른 10개 안에서만 6개를 뽑아요. 고른 10개에서 당첨 번호가 3개 이상 나온 주에만 맞을 수 있는데, 그런 주는 아홉 번에 한 번쯤이에요.'
+        }</p>
+      </div>
+      <ol class="games${fresh}">
+        ${games.map((g, i) => gameRow(g, i, mixed ? pool : null)).join('')}
+      </ol>${actionsHtml(kind)}
+    </section>`;
+}
+
+// AI 추천 조합: 과거 출현 횟수를 쓰지 않고, 번호 45개를 10게임에 고르게 퍼뜨린다(계산은 makeSpreadGames).
+function spreadHtml() {
+  const games = state.games.w;
+  const fresh = state.fresh.includes('w') ? ' fresh' : '';
   const sheet = (start) => `
     <div class="sheet">
       <h3>용지 ${start / 5 + 1}</h3>
       <ol class="games${fresh}">
         ${games
           .slice(start, start + 5)
-          .map(
-            (g, i) =>
-              `<li><span class="slot">${SLOTS[i]}</span><span class="row">${g.map((n) => ball(n, !isA && !pool.includes(n) ? 'out' : '')).join('')}</span></li>`,
-          )
+          .map((g, i) => gameRow(g, i))
           .join('')}
       </ol>
     </div>`;
   return `
-    <section class="card" aria-labelledby="g${kind}-h">
+    <section class="card" aria-labelledby="gw-h">
       <div class="card-head">
-        <h2 id="g${kind}-h">${MODE_NAME[kind]}<span class="range">10게임</span></h2>
-        <p class="hint">${
-          isA
-            ? '고른 10개 안에서만 6개를 뽑아요.'
-            : '고른 10개에서 4개, 나머지 35개 번호에서 2개를 뽑아요. 테두리만 있는 공이 나머지에서 뽑은 번호예요.'
-        }</p>
+        <h2 id="gw-h">${MODE_NAME.w}<span class="range">${SPREAD_GAMES}게임</span></h2>
+        <p class="hint">번호 45개를 모두 쓰고, 어느 두 게임도 번호가 2개 이상 겹치지 않게 뽑았어요. 1등 확률은 그대로지만, 10게임 중 한 게임이라도 5등 이상이 될 가능성은 아무렇게나 뽑은 10게임(약 21%)보다 조금 높은 약 23%예요.</p>
       </div>
-      <div class="sheets">${sheet(0)}${sheet(5)}</div>
-      <div class="actions">
-        <button class="btn" type="button" data-act="redraw" data-kind="${kind}">${MODE_NAME[kind]} 다시 뽑기</button>
-        <button class="btn" type="button" data-act="copy" data-kind="${kind}">${MODE_NAME[kind]} 번호 복사</button>
-      </div>
-      <p class="msg" id="msg-${kind}" aria-live="polite"></p>
+      <div class="sheets">${sheet(0)}${sheet(5)}</div>${actionsHtml('w')}
+      <details>
+        <summary>어떻게 정한 조합인가요?</summary>
+        <div class="explain">
+          <p>AI가 당첨 번호를 맞히는 것은 아니에요. AI 세 가지에 물어 의견이 모인 '뽑는 규칙'이고, 번호는 그 규칙대로 이 기기에서 무작위로 뽑아요.</p>
+          <p>과거에 많이 나온 번호나 적게 나온 번호는 다음 추첨과 관계가 없어서 이 조합에는 쓰지 않았어요. 10게임을 한 묶음으로 보고 번호가 되도록 겹치지 않게 퍼뜨렸어요.</p>
+          <p>번호 45개를 모두 써요. 30개는 한 번, 15개는 두 번 나오고, 어느 두 게임도 번호가 1개까지만 겹쳐요. 그래서 당첨 번호 6개는 언제나 이 10게임 어딘가에 들어 있어요(한 게임에 3개 이상 모여야 당첨이에요).</p>
+          <p>이렇게 하면 한 게임이라도 5등 이상이 될 가능성이 약 21%에서 약 23%로 조금 올라요. 여러 게임이 한꺼번에 맞는 일이 그만큼 줄어든 것이라, 1등 확률(10게임에 814,506분의 1)과 평균적으로 당첨되는 게임 수는 그대로예요.</p>
+          <p>1~31번으로만 된 게임은 넣지 않았어요. 1,255회까지 당첨 번호가 모두 31 이하였던 110번의 추첨에서는 당첨된 게임 수가 확률로 계산한 수보다 4~8% 많았어요. 날짜로 번호를 고르는 사람이 많아서로 보여요. 1~3등은 당첨금을 나눠 갖기 때문에, 이런 조합을 피하면 같이 당첨되는 사람이 조금 적을 수 있어요. 4·5등 당첨금은 정해져 있어요.</p>
+          <p>'번호 다시 뽑기'를 누르면 같은 규칙으로 새로 뽑아요.</p>
+        </div>
+      </details>
     </section>`;
 }
 
@@ -347,12 +386,13 @@ function renderDraw() {
     stale ? noticeHtml(latest + 1) : '',
     state.manual.length ? manualHtml() : '',
     poolHtml(),
-    '<button class="btn primary" type="button" data-act="redraw" data-kind="abp">모두 다시 뽑기</button>',
+    '<button class="btn primary" type="button" data-act="redraw" data-kind="mswp">모두 다시 뽑기</button>',
     '<p class="msg" id="msg-all" aria-live="polite"></p>',
-    gamesHtml('a'),
-    gamesHtml('b'),
+    gamesHtml('m'),
+    gamesHtml('s'),
+    spreadHtml(),
     patternHtml(stale),
-    '<p class="foot">과거 출현 횟수로 고른 재미용 번호예요. 어떤 6개 조합이든 1등 확률은 8,145,060분의 1로 같아요.</p>',
+    '<p class="foot">재미로 보는 번호예요. 어떤 6개 조합이든 1등 확률은 8,145,060분의 1로 같아요.</p>',
     '<p class="foot">당첨번호 출처: 동행복권</p>',
   ].join('');
   state.fresh = '';
