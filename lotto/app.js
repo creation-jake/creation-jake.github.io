@@ -268,7 +268,7 @@ function patternHtml(late) {
         </tr>`,
     )
     .join('');
-  // 공 색 구간(1~10, 11~20…)과 번호대가 20·30·40번에서 어긋나므로, 번호대별로 묶어 세로선으로 나눈다
+  // 번호대(공 색 구간)별로 묶어 세로선으로 나눈다. 한 묶음은 같은 색 공이다.
   const grouped = (g) =>
     BANDS.map((_, b) => g.filter((n) => bandOf(n) === b))
       .filter((numbers) => numbers.length)
@@ -315,7 +315,7 @@ function patternHtml(late) {
       <div class="sheet">
         <div class="card-head">
           <h3>예상한 개수대로 뽑은 ${PATTERN_GAMES}게임</h3>
-          <p class="hint">세로선은 번호대가 바뀌는 자리예요.</p>
+          <p class="hint">번호대는 공 색과 같아요. 세로선은 번호대가 바뀌는 자리예요.</p>
         </div>
         <ol class="games banded${fresh}">
           ${state.games.p.map((g, i) => `<li><span class="slot">${SLOTS[i]}</span><span class="row">${grouped(g)}</span></li>`).join('')}

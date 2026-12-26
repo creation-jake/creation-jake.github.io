@@ -356,13 +356,13 @@ export function gamesValid(games, poolNumbers, mode) {
 
 // ── 번호대 패턴 분석 ───────────────────────────────
 // 최근 1년(52회) 동안 번호대별 개수가 어떻게 이어졌는지 세어, 다음 회차의 번호대별 개수를 예상한다.
-// 번호대는 십의 자리로 나눈다(공 색을 정하는 1~10, 11~20… 구간과는 다르다).
+// 번호대는 공 색을 정하는 구간과 같다(1~10 노랑, 11~20 파랑, 21~30 빨강, 31~40 회색, 41~45 초록).
 export const BANDS = [
-  { label: '1~9', from: 1, to: 9 },
-  { label: '10~19', from: 10, to: 19 },
-  { label: '20~29', from: 20, to: 29 },
-  { label: '30~39', from: 30, to: 39 },
-  { label: '40~45', from: 40, to: 45 },
+  { label: '1~10', from: 1, to: 10 },
+  { label: '11~20', from: 11, to: 20 },
+  { label: '21~30', from: 21, to: 30 },
+  { label: '31~40', from: 31, to: 40 },
+  { label: '41~45', from: 41, to: 45 },
 ].map((b) => ({ ...b, size: b.to - b.from + 1 }));
 export const PATTERN_WINDOW = 52; // 최근 1년
 export const PATTERN_GAMES = 5;
@@ -370,12 +370,12 @@ const PICKS = 6; // 한 회차의 본번호 개수
 const PRIOR_WEIGHT = 2; // 같았던 경우가 적을 때 추첨 방식상의 확률을 섞는 무게(경우 2번어치)
 const SCORE_TIE = 1e-10; // 점수 차가 이보다 작으면 같은 점수로 본다
 
-// n번이 몇 번째 번호대인지(0~4)
+// n번이 몇 번째 번호대인지(0~4). 공 색 구간(colorBand)을 그대로 쓴다.
 export function bandOf(n) {
-  return Math.min(BANDS.length - 1, Math.floor(n / 10));
+  return colorBand(n) - 1;
 }
 
-// 번호들을 번호대별 개수 다섯 칸으로 센다: [1, 10, 20, 30, 40, 45] → [1, 1, 1, 1, 2]
+// 번호들을 번호대별 개수 다섯 칸으로 센다: [1, 10, 20, 30, 40, 45] → [2, 1, 1, 1, 1]
 export function patternCounts(numbers) {
   const counts = BANDS.map(() => 0);
   for (const n of numbers) counts[bandOf(n)]++;
@@ -395,7 +395,8 @@ const waysOf = (comp) => comp.reduce((p, k, b) => p * choose(BANDS[b].size, k), 
 // 추첨 방식만으로 따진, 번호대 b에서 k개가 나올 확률
 const chance = (b, k) => (choose(BANDS[b].size, k) * choose(MAX_NUMBER - BANDS[b].size, PICKS - k)) / ALL_WAYS;
 
-// 합이 6인 구성 전부(사전순). 서로 다른 5게임을 만들 수 없는 구성(40번대 6개)은 뺀다.
+// 합이 6인 구성 전부(사전순). 서로 다른 5게임을 만들 수 없는 구성은 뺀다
+// (지금은 41~45에서 6개뿐이다. 그 번호대는 공이 5개라 만들 수 없다).
 const COMPOSITIONS = (() => {
   const out = [];
   const walk = (prefix, left) => {
