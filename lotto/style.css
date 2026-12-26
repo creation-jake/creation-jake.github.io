@@ -797,6 +797,109 @@ td .tag {
   margin-top: -8px;
 }
 
+/* ── 패턴 분석결과 ───────────────────────────────
+   다른 카드와 한눈에 구분되게 남색 머리띠를 둔다. */
+.card.pattern {
+  overflow: hidden;
+}
+
+.pattern-head {
+  margin: -16px -14px 0;
+  padding: 12px 14px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.card .pattern-head .range {
+  color: inherit;
+  opacity: 0.8;
+}
+
+/* 예상한 회차의 추첨이 이미 끝났다는 알림(새 회차 알림과 같은 색) */
+.pattern .late {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
+/* 번호대별 개수 표: 첫 칸은 번호대, 예상 칸은 굵게 */
+.bands tbody th {
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.bands .pick {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+/* 패턴 게임: 번호대가 바뀌는 자리에 가는 세로선 */
+.grp {
+  display: flex;
+  gap: 6px;
+}
+
+.grp + .grp {
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+  /* 선이 너무 흐리지 않게(이 표기를 모르는 브라우저는 윗줄의 옅은 선을 쓴다) */
+  border-left-color: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+
+/* 좁은 화면: 선 양옆 여백(6px)은 그대로 두고 공을 줄여 한 줄에 맞춘다 */
+@media (max-width: 359px) {
+  .games.banded .ball {
+    --size: 32px;
+  }
+
+  .grp {
+    gap: 4px;
+  }
+}
+
+@media (max-width: 339px) {
+  .games.banded .ball {
+    --size: 28px;
+    font-size: 13px;
+  }
+
+  .games.banded .row {
+    gap: 6px;
+  }
+}
+
+/* 펼쳐 보는 분석 설명 */
+.explain {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 4px;
+  font-size: 14px;
+}
+
+.tallies {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tallies li {
+  display: flex;
+  flex-direction: column;
+}
+
+.tallies .band {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.tallies b {
+  font-weight: 700;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .games.fresh li {
     animation: none;

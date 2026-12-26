@@ -145,13 +145,17 @@ export function analyze(draws, upToNo, base = null) {
 
 // 32비트 난수(0 ~ 2^32-1)를 주는 함수를 받아, 0 이상 n 미만 정수를 고르게 주는 함수를 만든다.
 // 2^32가 n으로 나누어떨어지지 않으면 끝 구간 값이 앞쪽 수를 더 자주 내므로 그 값은 버린다.
+// 버리는 값은 2^32개 가운데 n개가 안 돼서, 난수가 정상이면 다시 뽑는 일이 거의 없다.
+// 그런데도 계속 버려지면 난수가 고장 난 것이므로 끝없이 돌지 않고 오류를 낸다.
+const RAND_TRIES = 100;
 export function makeRandInt(nextUint32) {
   return (n) => {
     const limit = Math.floor(4294967296 / n) * n;
-    for (;;) {
+    for (let tries = 0; tries < RAND_TRIES; tries++) {
       const v = nextUint32();
       if (v < limit) return v % n;
     }
+    throw new Error('무작위 수를 만들지 못했어요');
   };
 }
 
@@ -228,6 +232,21 @@ export function drawDate(no) {
 export function expectedLatestNo(nowMs) {
   if (nowMs < FIRST_RESULT_UTC) return 0;
   return Math.floor((nowMs - FIRST_RESULT_UTC) / WEEK_MS) + 1;
+}
+
+// 화면을 켜 둔 채 추첨 시각을 넘겼다가 다시 볼 때 할 일을 정한다.
+//   'sync'   공개판: 나왔어야 할 회차(due)가 공식 기록(latestOfficial)에 아직 없으면 새 회차를 다시 받아 본다
+//            (그린 때와 나왔어야 할 회차가 달라졌으면 안내도 새로 그린다).
+//            결과가 늦게 올라올 수 있어 볼 때마다 받아 보되, 마지막으로 받기 시작한 지(sinceStartMs) 10분은 지나야 한다
+//            (기기 시계가 뒤로 가서 음수가 되면 오래 지난 것으로 본다).
+//   'render' 화면을 그린 때(drawnFor)보다 나왔어야 할 회차가 달라졌으면 안내와 상태 줄만 새로 그린다.
+//   ''       그대로 둔다.
+// 아티팩트판(remote가 false)은 새 기록이 새 판으로 게시될 때 들어오므로 다시 받지 않는다.
+export const RECHECK_MS = 10 * 60000;
+export function returnAction({ remote, due, drawnFor, latestOfficial, sinceStartMs }) {
+  const waited = sinceStartMs < 0 || sinceStartMs >= RECHECK_MS;
+  if (remote && due > latestOfficial && waited) return 'sync';
+  return due !== drawnFor ? 'render' : '';
 }
 
 // 직접 넣은 번호 6개 검사. 통과하면 오름차순으로 돌려준다.
@@ -333,4 +352,209 @@ export function gamesValid(games, poolNumbers, mode) {
     seen.add(key);
   }
   return true;
+}
+
+// ── 번호대 패턴 분석 ───────────────────────────────
+// 최근 1년(52회) 동안 번호대별 개수가 어떻게 이어졌는지 세어, 다음 회차의 번호대별 개수를 예상한다.
+// 번호대는 십의 자리로 나눈다(공 색을 정하는 1~10, 11~20… 구간과는 다르다).
+export const BANDS = [
+  { label: '1~9', from: 1, to: 9 },
+  { label: '10~19', from: 10, to: 19 },
+  { label: '20~29', from: 20, to: 29 },
+  { label: '30~39', from: 30, to: 39 },
+  { label: '40~45', from: 40, to: 45 },
+].map((b) => ({ ...b, size: b.to - b.from + 1 }));
+export const PATTERN_WINDOW = 52; // 최근 1년
+export const PATTERN_GAMES = 5;
+const PICKS = 6; // 한 회차의 본번호 개수
+const PRIOR_WEIGHT = 2; // 같았던 경우가 적을 때 추첨 방식상의 확률을 섞는 무게(경우 2번어치)
+const SCORE_TIE = 1e-10; // 점수 차가 이보다 작으면 같은 점수로 본다
+
+// n번이 몇 번째 번호대인지(0~4)
+export function bandOf(n) {
+  return Math.min(BANDS.length - 1, Math.floor(n / 10));
+}
+
+// 번호들을 번호대별 개수 다섯 칸으로 센다: [1, 10, 20, 30, 40, 45] → [1, 1, 1, 1, 2]
+export function patternCounts(numbers) {
+  const counts = BANDS.map(() => 0);
+  for (const n of numbers) counts[bandOf(n)]++;
+  return counts;
+}
+
+function choose(n, k) {
+  if (k < 0 || k > n) return 0;
+  let r = 1;
+  for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i;
+  return Math.round(r);
+}
+
+const ALL_WAYS = choose(MAX_NUMBER, PICKS); // 8,145,060
+// 한 구성(번호대별 개수)으로 만들 수 있는 6개 조합의 수
+const waysOf = (comp) => comp.reduce((p, k, b) => p * choose(BANDS[b].size, k), 1);
+// 추첨 방식만으로 따진, 번호대 b에서 k개가 나올 확률
+const chance = (b, k) => (choose(BANDS[b].size, k) * choose(MAX_NUMBER - BANDS[b].size, PICKS - k)) / ALL_WAYS;
+
+// 합이 6인 구성 전부(사전순). 서로 다른 5게임을 만들 수 없는 구성(40번대 6개)은 뺀다.
+const COMPOSITIONS = (() => {
+  const out = [];
+  const walk = (prefix, left) => {
+    if (prefix.length === BANDS.length - 1) {
+      out.push([...prefix, left]);
+      return;
+    }
+    for (let k = 0; k <= left; k++) walk([...prefix, k], left - k);
+  };
+  walk([], PICKS);
+  return out.map((comp) => ({ comp, ways: waysOf(comp) })).filter((x) => x.ways >= PATTERN_GAMES);
+})();
+const BEST_WAYS = Math.max(...COMPOSITIONS.map((x) => x.ways));
+
+// 번호대별 가능성 표 P[b][k](번호대 b에서 k개가 나올 가능성)로 구성 하나를 고른다: 번호대별 가능성을 곱한 값이 가장 큰 구성.
+// 이 값은 고르는 데만 쓰는 점수이고 확률이 아니다(번호대별 개수는 서로 독립이 아니다).
+// 동점: 추첨 방식상 더 흔한 구성 → 사전순으로 앞선 구성(앞 번호대 개수가 적은 쪽).
+export function bestComposition(P) {
+  let best = null;
+  let bestScore = -Infinity;
+  for (const cand of COMPOSITIONS) {
+    let score = 0;
+    for (let b = 0; b < BANDS.length; b++) score += Math.log(P[b][cand.comp[b]]);
+    const tie = Math.abs(score - bestScore) <= SCORE_TIE;
+    if (best === null || score > bestScore + SCORE_TIE || (tie && cand.ways > best.ways)) {
+      best = cand;
+      bestScore = score;
+    }
+  }
+  return [...best.comp];
+}
+
+// upToNo회에서 끝나는 최근 size회로 다음 회차의 번호대별 개수를 예상한다(upToNo를 안 주면 마지막 회차까지).
+// 번호대마다 '그 번호대가 upToNo회와 같은 개수였던 회차'의 바로 다음 회차에 몇 개가 나왔는지 세고(tally),
+// 같았던 경우가 적으면 추첨 방식상의 확률을 조금 섞어, 다섯 칸의 합이 6이 되는 구성 가운데 가장 그럴듯한 것을 고른다.
+// draws에는 이 구간의 회차만 있어도 된다(공개판). 기록이 없으면 null.
+export function analyzePattern(draws, upToNo, size = PATTERN_WINDOW) {
+  const upTo = upToNo ?? (draws.length ? draws[draws.length - 1][0] : 0);
+  const win = draws.filter((d) => d[0] > upTo - size && d[0] <= upTo);
+  if (win.length === 0 || win[win.length - 1][0] !== upTo) return null;
+  const comps = win.map((d) => patternCounts(d.slice(2, 8)));
+  const previous = comps[comps.length - 1];
+  const P = [];
+  const bands = BANDS.map((band, b) => {
+    const tally = new Array(PICKS + 1).fill(0);
+    let cases = 0;
+    for (let t = 0; t + 1 < comps.length; t++) {
+      if (win[t + 1][0] !== win[t][0] + 1 || comps[t][b] !== previous[b]) continue;
+      tally[comps[t + 1][b]]++;
+      cases++;
+    }
+    P.push(tally.map((count, k) => (count + PRIOR_WEIGHT * chance(b, k)) / (cases + PRIOR_WEIGHT)));
+    return { ...band, previous: previous[b], predicted: 0, cases, hits: 0, tally };
+  });
+  const predicted = bestComposition(P);
+  bands.forEach((band, b) => {
+    band.predicted = predicted[b];
+    band.hits = band.tally[predicted[b]];
+  });
+  return {
+    from: win[0][0],
+    to: upTo,
+    len: win.length,
+    nextNo: upTo + 1,
+    previous,
+    predicted,
+    bands,
+    odds: waysOf(predicted) / ALL_WAYS, // 이 구성이 추첨 방식상 나올 확률
+    bestOdds: BEST_WAYS / ALL_WAYS, // 가장 흔한 구성의 확률
+  };
+}
+
+// 번호대별 개수가 올바른지: 다섯 칸, 0 이상 정수, 번호대 크기 이하, 합 6
+function compositionOk(comp) {
+  return (
+    Array.isArray(comp) &&
+    comp.length === BANDS.length &&
+    comp.every((k, b) => Number.isInteger(k) && k >= 0 && k <= BANDS[b].size) &&
+    comp.reduce((sum, k) => sum + k, 0) === PICKS
+  );
+}
+
+const BAND_NUMBERS = BANDS.map((band) => NUMBERS.filter((n) => n >= band.from && n <= band.to));
+
+// 예상한 번호대별 개수를 그대로 따르는 서로 다른 게임 count개. 번호대 안에서는 고르게 무작위로 뽑는다.
+// 각 게임은 오름차순 번호 6개.
+export function makePatternGames(predicted, count, randInt) {
+  if (!compositionOk(predicted)) throw new Error('번호대별 개수가 올바르지 않아요');
+  const games = [];
+  const seen = new Set();
+  let tries = 0;
+  while (games.length < count) {
+    if (++tries > count * 200) throw new Error('서로 다른 조합을 만들지 못했어요');
+    const picked = BAND_NUMBERS.flatMap((numbers, b) => sample(numbers, predicted[b], randInt));
+    picked.sort((a, b) => a - b);
+    const key = picked.join('-');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    games.push(picked);
+  }
+  return games;
+}
+
+// 저장해 둔 패턴 게임이 지금 예상과 맞는지: count게임이고, 게임마다 1~45의 서로 다른 번호 6개가 오름차순이며,
+// 번호대별 개수가 예상과 같고, 같은 게임이 없어야 한다.
+export function patternGamesValid(games, predicted, count = PATTERN_GAMES) {
+  if (!compositionOk(predicted) || !Array.isArray(games) || games.length !== count) return false;
+  const seen = new Set();
+  for (const g of games) {
+    if (!Array.isArray(g) || g.length !== PICKS) return false;
+    for (let i = 0; i < PICKS; i++) {
+      if (!Number.isInteger(g[i]) || g[i] < 1 || g[i] > MAX_NUMBER) return false;
+      if (i > 0 && g[i - 1] >= g[i]) return false;
+    }
+    if (patternCounts(g).some((k, b) => k !== predicted[b])) return false;
+    const key = g.join('-');
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
+// 저장해 둔 게임(saved) 가운데 지금 기록에 맞지 않아 다시 뽑을 것을 이어 쓴 글자로 준다:
+// '' 없음, 'ab' 방식 1·2, 'p' 패턴 게임, 'abp' 모두.
+// basis: 지금 마지막 회차, poolNumbers: 지금 고른 번호 10개, predicted: 지금 예상한 번호대별 개수.
+// 기준 회차가 다르면 모두 다시 뽑고, 같으면 방식 1·2와 패턴 게임을 따로 본다
+// (패턴 게임이 없던 때의 저장값도 방식 1·2의 20게임은 살리고, 직접 넣은 회차가 공식 기록으로 바뀌어
+// 회차 번호는 같은데 예상만 달라진 경우에는 패턴 게임만 다시 뽑는다).
+// 저장해 둔 게임이 지금 10개·지금 예상으로도 만들 수 있는 게임이면 맞는 것으로 본다. 그래서 회차는 같고
+// 고른 10개만 달라졌을 때, 바뀐 번호가 하나도 안 든 게임들은 그대로 둔다(화면의 10개와 어긋나지 않는다).
+export function gamesToRedraw(saved, basis, poolNumbers, predicted) {
+  const g = saved && typeof saved === 'object' && saved.basis === basis ? saved : null;
+  const poolFit = !!g && gamesValid(g.a, poolNumbers, 'A') && gamesValid(g.b, poolNumbers, 'B');
+  const patternFit = !!g && patternGamesValid(g.p, predicted);
+  return (poolFit ? '' : 'ab') + (patternFit ? '' : 'p');
+}
+
+// 최근 k회에 같은 방법을 미리 썼다면 번호대별 개수가 얼마나 맞았는지 되돌아본다(최신 회차부터).
+// 회차마다 그 직전 size회만으로 예상한다. 직전 size회가 다 있지 않은 회차부터는 세지 않는다.
+// exact: 다섯 칸이 모두 맞은 회차 수, matched: 맞은 칸의 합, average: 한 회차에 맞은 칸 수의 평균.
+export function reviewPattern(draws, k = PATTERN_WINDOW, size = PATTERN_WINDOW) {
+  const items = [];
+  for (let i = draws.length - 1; i >= 0 && items.length < k; i--) {
+    const d = draws[i];
+    const before = analyzePattern(draws, d[0] - 1, size);
+    if (!before || before.len < size) break;
+    const actual = patternCounts(d.slice(2, 8));
+    const matched = actual.filter((c, b) => c === before.predicted[b]).length;
+    items.push({ no: d[0], predicted: before.predicted, actual, matched });
+  }
+  const n = items.length;
+  const matched = items.reduce((sum, x) => sum + x.matched, 0);
+  return {
+    n,
+    from: n ? items[n - 1].no : 0,
+    to: n ? items[0].no : 0,
+    exact: items.filter((x) => x.matched === BANDS.length).length,
+    matched,
+    average: n ? matched / n : 0,
+    items,
+  };
 }
