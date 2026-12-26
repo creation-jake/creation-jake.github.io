@@ -170,10 +170,9 @@ export function sample(items, k, randInt) {
 }
 
 // 고른 번호 10개(풀)로 서로 다른 게임 count개를 만든다. 각 게임은 오름차순 번호 6개.
-// 'pool': 고른 10개 안에서만 6개.
 // 'mix': 고른 10개에서 1개나 2개(게임마다 반반으로 정한다) + 나머지 35개에서 나머지.
+// 'pool': 고른 10개 안에서만 6개. 2026-12-26부터 화면에서는 쓰지 않는다('통계 조합'으로 바뀜).
 export const MIX_GAMES = 5; // 화면에 보이는 'mix' 게임 수
-export const STAT_GAMES = 5; // 화면에 보이는 'pool' 게임 수
 const MIX_MIN = 1;
 const MIX_MAX = 2;
 export function makeGames(poolNumbers, mode, count, randInt) {
@@ -530,6 +529,64 @@ export function patternGamesValid(games, predicted, count = PATTERN_GAMES) {
   return true;
 }
 
+// ── 통계 조합 5게임 ───────────────────────────────
+// 구간 4개(전체, 최근 100·30·10회)마다 한 게임, 그리고 네 구간의 통계 번호를 모두 모은 것으로 한 게임.
+// 게임마다 '그 목록의 번호'(구간의 많이 나온 5개 + 적게 나온 10개)에서 4개, 나머지 2개는 목록 밖의 번호에서 무작위로 뽑는다.
+export const STAT_FROM = 4; // 한 게임에 넣는 통계 번호 수
+
+// analyze()가 준 구간 통계로 목록 다섯 개를 만든다: 구간 넷 + 넷을 모두 모은 것. 번호는 겹치지 않게 오름차순.
+export function statSources(windows) {
+  const sorted = (numbers) => [...new Set(numbers)].sort((a, b) => a - b);
+  const sources = windows.map((w) => ({ key: w.key, label: w.label, numbers: sorted([...w.hot, ...w.cold].map((x) => x.n)) }));
+  return [...sources, { key: 'any', label: '네 구간 모두', numbers: sorted(sources.flatMap((x) => x.numbers)) }];
+}
+
+// 목록에서 몇 개를 쓸지: 4개. 목록 밖의 번호가 2개가 안 되면 모자란 만큼 더 쓰고, 목록이 4개가 안 되면 있는 만큼만 쓴다
+// (지금까지의 기록에서는 네 구간을 모두 모아도 밖의 번호가 6개 이상이었다).
+function statCount(list) {
+  return Math.min(list.length, Math.max(STAT_FROM, PICKS - (MAX_NUMBER - list.length)));
+}
+
+// lists(번호 목록들)마다 한 게임씩, 서로 다른 게임을 만든다. 각 게임은 오름차순 번호 6개.
+export function makeStatGames(lists, randInt) {
+  const games = [];
+  const seen = new Set();
+  for (const list of lists) {
+    const rest = NUMBERS.filter((n) => !list.includes(n));
+    const fromList = statCount(list);
+    for (let tries = 0; ; tries++) {
+      if (tries >= 200) throw new Error('서로 다른 조합을 만들지 못했어요');
+      const picked = [...sample(list, fromList, randInt), ...sample(rest, PICKS - fromList, randInt)].sort((a, b) => a - b);
+      const key = picked.join('-');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      games.push(picked);
+      break;
+    }
+  }
+  return games;
+}
+
+// 저장해 둔 통계 조합이 지금 목록들에 맞는지: 목록마다 한 게임이고, 게임마다 1~45의 서로 다른 번호 6개가 오름차순이며,
+// 제 목록의 번호가 정해진 개수(보통 4개)만큼 들어 있고, 같은 게임이 없어야 한다.
+export function statGamesValid(games, lists) {
+  if (!Array.isArray(games) || !Array.isArray(lists) || games.length !== lists.length) return false;
+  const seen = new Set();
+  for (let i = 0; i < games.length; i++) {
+    const g = games[i];
+    if (!Array.isArray(g) || g.length !== PICKS || !Array.isArray(lists[i])) return false;
+    for (let k = 0; k < PICKS; k++) {
+      if (!Number.isInteger(g[k]) || g[k] < 1 || g[k] > MAX_NUMBER) return false;
+      if (k > 0 && g[k - 1] >= g[k]) return false;
+    }
+    if (g.filter((n) => lists[i].includes(n)).length !== statCount(lists[i])) return false;
+    const key = g.join('-');
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
 // ── 고르게 퍼뜨린 10게임(화면의 'AI 추천 조합') ───────────────────────────────
 // 과거 출현 횟수는 쓰지 않는다. 번호 45개를 모두 쓰고(30개는 한 번, 15개는 두 번), 어느 두 게임도
 // 번호가 2개 이상 겹치지 않게 한다. 게임마다 서로 다른 세 게임과 번호를 하나씩 나눠 쓴다.
@@ -610,18 +667,19 @@ export function spreadGamesValid(games) {
 }
 
 // 저장해 둔 게임(saved) 가운데 지금 기록에 맞지 않아 다시 뽑을 묶음을 이어 쓴 글자로 준다('' 없음).
-// m: 고른 번호 1~2개 + 무작위 5게임, s: 고른 번호로만 5게임, w: 고르게 퍼뜨린 10게임, p: 패턴 5게임.
-// basis: 지금 마지막 회차, poolNumbers: 지금 고른 번호 10개, predicted: 지금 예상한 번호대별 개수.
-// 기준 회차가 다르면 모두 다시 뽑고, 같으면 묶음마다 따로 본다(구성을 바꾸기 전의 저장값은 패턴 게임만 살리고,
+// m: 고른 번호 1~2개 + 무작위 5게임, t: 통계 조합 5게임, w: 고르게 퍼뜨린 10게임, p: 패턴 5게임.
+// basis: 지금 마지막 회차, poolNumbers: 지금 고른 번호 10개, predicted: 지금 예상한 번호대별 개수,
+// statLists: 지금 통계 조합의 번호 목록 다섯 개(statSources의 numbers).
+// 기준 회차가 다르면 모두 다시 뽑고, 같으면 묶음마다 따로 본다(구성을 바꾸기 전의 저장값은 남아 있는 묶음만 살리고,
 // 직접 넣은 회차가 공식 기록으로 바뀌어 회차 번호는 같은데 예상만 달라진 경우에는 패턴 게임만 다시 뽑는다).
-// 저장해 둔 게임이 지금 10개·지금 예상으로도 만들 수 있는 게임이면 맞는 것으로 본다. 그래서 회차는 같고
+// 저장해 둔 게임이 지금 10개·지금 목록·지금 예상으로도 만들 수 있는 게임이면 맞는 것으로 본다. 그래서 회차는 같고
 // 고른 10개만 달라졌을 때, 바뀐 번호가 하나도 안 든 게임들은 그대로 둔다(화면의 10개와 어긋나지 않는다).
-export function gamesToRedraw(saved, basis, poolNumbers, predicted) {
+export function gamesToRedraw(saved, basis, poolNumbers, predicted, statLists) {
   const g = saved && typeof saved === 'object' && saved.basis === basis ? saved : null;
-  if (!g) return 'mswp';
+  if (!g) return 'mtwp';
   return (
     (gamesValid(g.m, poolNumbers, 'mix', MIX_GAMES) ? '' : 'm') +
-    (gamesValid(g.s, poolNumbers, 'pool', STAT_GAMES) ? '' : 's') +
+    (statGamesValid(g.t, statLists) ? '' : 't') +
     (spreadGamesValid(g.w) ? '' : 'w') +
     (patternGamesValid(g.p, predicted) ? '' : 'p')
   );
