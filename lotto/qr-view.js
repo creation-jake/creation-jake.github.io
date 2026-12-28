@@ -302,17 +302,23 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
   //   paint(): 읽을 그림을 그려 그 캔버스를 준다. 이 해독의 차례가 왔을 때 부른다(줄을 서 있는 동안에는 다른 읽기가 같은 캔버스를 쓴다).
   //   alive(): 이 읽기가 아직 쓸모 있는가(카메라를 껐거나 다른 사진을 골랐으면 아니다: 그때는 더 읽지 않는다)
   //   tally: 횟수와 문제를 적을 곳(카메라를 켠 한 번의 상태. 사진은 null)
-  async function readNow(paint, alive, tally) {
+  //   patient: 앱 해독기를 받는 중이면 올 때까지 기다렸다가 읽을지(사진은 조각마다 한 번씩만 읽으니 기다린다)
+  async function readNow(paint, alive, tally, patient) {
     const nothing = { texts: [], weak: false };
     try {
       if (!alive()) return nothing;
-      const canvas = paint();
-      if (!canvas) return nothing;
-      // 앱 해독기가 없으면 다시 받기 시작한다(이번 그림은 기다리지 않는다). 정한 횟수까지만: 끝없이 새로 만들지 않는다.
+      // 앱 해독기가 없으면 다시 받기 시작한다. 정한 횟수까지만: 끝없이 새로 만들지 않는다.
       if (!worker && !loading && renewals < WORKER_MAX_RENEWALS) {
         renewals += 1;
         loadTools().catch(() => {});
       }
+      // 받는 중이면 잠깐 기다린다. 사진은 늘 기다리고(안 기다리면 그 조각을 건너뛴다), 카메라는 기기의 해독기도 쓸 수 없을 때만 기다린다.
+      if (!worker && loading && (patient || !native || nativeHeld)) {
+        await within(loading, RENEW_WAIT_MS).catch(() => {});
+        if (!alive()) return nothing;
+      }
+      const canvas = paint();
+      if (!canvas) return nothing;
       const began = performance.now();
       // 문제 없이 읽은 것만 걸린 시간에 넣는다(기다리다 만 시간까지 넣으면 한 번 읽는 시간이 부풀려진다)
       const timed = () => {
@@ -401,9 +407,9 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
   }
 
   // 해독은 한 번에 하나씩 한다: 앞선 해독이 끝난 뒤에 시작한다.
-  function read(paint, alive = () => true, tally = null) {
+  function read(paint, alive = () => true, tally = null, patient = false) {
     decoding += 1;
-    const turn = line.then(() => readNow(paint, alive, tally));
+    const turn = line.then(() => readNow(paint, alive, tally, patient));
     line = turn.catch(() => {});
     return turn;
   }
@@ -816,7 +822,7 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
         sheetPen.imageSmoothingQuality = 'high';
         sheetPen.drawImage(picture, part.x, part.y, part.w, part.h, 0, 0, part.outW, part.outH);
         try {
-          const got = await read(() => sheet, current);
+          const got = await read(() => sheet, current, null, true);
           // 로또 용지로 읽히는 것이 있으면 그것을, 없으면 처음 읽힌 것을 준다(무엇이 읽혔는지 알려 주게)
           if (got.texts.length) return { text: got.texts.find((text) => parseTicket(text).ok) ?? got.texts[0] };
           weak ||= got.weak;
