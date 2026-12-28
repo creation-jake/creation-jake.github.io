@@ -736,7 +736,8 @@ details[open] summary::after {
 }
 
 details ol,
-.facts ul {
+.facts ul,
+.tips {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -749,7 +750,8 @@ details ol {
   list-style: decimal;
 }
 
-.facts ul {
+.facts ul,
+.tips {
   list-style: disc;
 }
 
@@ -1034,7 +1036,8 @@ td .tag {
   display: contents;
 }
 
-/* 카메라 화면: 정사각형으로 잘라 보여 주고, 읽는 자리를 네모 틀로 알려 준다 */
+/* 카메라 화면: 정사각형으로 잘라 보여 주고, QR을 둘 자리를 네모 틀로 알려 준다.
+   틀은 작게 둔다: QR을 틀에 맞추려고 폰을 너무 가까이 대면 초점이 안 맞는다. 화소가 넉넉한 영상은 가운데를 키워 보여 준다(qr-view.js). */
 .scan {
   position: relative;
   width: 100%;
@@ -1044,6 +1047,9 @@ td .tag {
   overflow: hidden;
   border-radius: var(--radius);
   background: #000;
+  /* 키워 보여 주는 영상이 둥근 모서리 밖으로 삐져나오지 않게(사파리는 겹쳐 그리는 영상을 둥글게 자르지 못할 때가 있다) */
+  isolation: isolate;
+  clip-path: inset(0 round var(--radius));
 }
 
 @supports not (aspect-ratio: 1) {
@@ -1061,11 +1067,24 @@ td .tag {
 
 .scan-frame {
   position: absolute;
-  inset: 19%;
+  inset: 30%;
   border: 2px solid rgba(255, 255, 255, 0.92);
   border-radius: 12px;
   box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.32);
   pointer-events: none;
+}
+
+/* 안 읽힐 때 알려 달라고 할 카메라 상태 한 줄: 길게 눌러 통째로 고를 수 있게 */
+.report {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-user-select: all;
+  user-select: all;
 }
 
 .verdict {

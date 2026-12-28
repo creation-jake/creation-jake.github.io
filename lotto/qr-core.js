@@ -114,31 +114,186 @@ export function ticketStatus(drawNo, official, nowMs) {
   return { state: 'missing' };
 }
 
-// ── 카메라 화면과 사진에서 읽을 자리 ───────────────────────────────
-const SCAN_PART = 0.76; // 카메라 화면의 짧은 변 가운데 이만큼(화면에 그린 네모 틀보다 조금 넉넉하다)
-const SCAN_MAX = 760; // 읽을 때 줄이는 크기(픽셀)
-export const PHOTO_SIDE = 2000; // 사진은 긴 변을 이만큼으로 줄여 읽는다
-const PART = 0.6; // 큰 사진에서 잘라 읽는 조각의 크기(사진에 대한 비율)
+// ── 카메라로 읽기 ───────────────────────────────
+// 로또 용지의 QR은 작고 촘촘하다(약 16mm에 45모듈쯤, 모듈 하나가 0.35mm쯤). 초점이 맞는 거리(한 뼘 안팎)에서 비추면
+// 영상 속 모듈 하나가 3~5픽셀뿐이라, 영상을 줄여 읽거나 거칠게 줄이면 읽히지 않는다.
+export const SCAN_SIDE = 840; // 해독기에 넘기는 그림의 한 변(픽셀)
+const ZOOM = 2; // 기기가 되면 이만큼 당긴다(주 카메라의 화소를 그대로 쓰는 배율쯤)
+const ZOOM_MIN = 1.5; // 이만큼도 못 당기는 카메라는 당기지 않는다
+const SHARP_LONG = 2560; // 긴 변이 이보다 작은 영상은, 카메라가 되면 더 큰 영상을 바란다
+const SHARP_SHORT = 1440;
+const SHARP_MAX = [3840, 2160]; // 바라는 가장 큰 영상(4K)
 
-// 카메라 화면(w × h 픽셀)에서 QR을 읽는 자리: 가운데 정사각형. 760픽셀보다 크면 줄여 읽는다(늘리지는 않는다).
-// QR 해독기(qr-scanner)의 scanRegion 모양 그대로다.
-export function scanRegion(w, h) {
-  const side = Math.max(1, Math.round(Math.min(w, h) * SCAN_PART));
-  const size = Math.min(side, SCAN_MAX);
-  return { x: Math.round((w - side) / 2), y: Math.round((h - side) / 2), width: side, height: side, downScaledWidth: size, downScaledHeight: size };
+const whole = (n) => Number.isInteger(n) && n >= 1;
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+// 카메라 영상(w × h 픽셀)에서 번갈아 읽어 볼 자리들: { x, y, side, out }
+//   x, y, side: 영상에서 자를 가운데 정사각형. out: 해독기에 넘길 한 변(부드럽게 맞춘다. out > side면 키워서, out < side면 줄여서)
+//   scale: 미리보기를 키워 보여 주는 배율(previewScale). 화면에 보이는 자리(가운데, 짧은 변 ÷ scale)만 읽는다:
+//     보이지 않는 곳에 놓인 다른 용지를 읽어 그 용지의 결과를 보여 주면 안 된다.
+//   1) 보이는 자리의 가운데를 줄이지 않고 그대로(SCAN_SIDE까지)
+//   2) 그 가운데 절반을 2배로 키워서: 작게 찍힌 QR
+//   3) 보이는 자리가 넉넉히 더 크면(SCAN_SIDE의 1.25배 이상) 보이는 자리 전체(SCAN_SIDE의 2배까지)를 줄여서: 크게 찍혔거나 네모 밖에 비춘 QR
+export function scanPasses(w, h, scale = 1) {
+  if (!whole(w) || !whole(h)) return [];
+  const seen = Math.max(1, Math.round(Math.min(w, h) / (scale >= 1 ? scale : 1)));
+  const at = (side, out) => ({ x: Math.round((w - side) / 2), y: Math.round((h - side) / 2), side, out });
+  const fine = Math.min(seen, SCAN_SIDE);
+  const passes = [at(fine, fine)];
+  const half = Math.floor(fine / 2);
+  if (half >= 100) passes.push(at(half, half * 2));
+  if (seen >= SCAN_SIDE * 1.25) passes.push(at(Math.min(seen, SCAN_SIDE * 2), SCAN_SIDE));
+  return passes;
 }
 
+// 기기의 해독기(BarcodeDetector)가 찾은 것들에서 글만 꺼낸다. 그림(w × h) 한가운데에 가까운 것부터 → 글의 배열
+// 용지를 여러 장 펴 놓고 한 장을 비출 때 가운데에 맞춘 용지를 먼저 보게 한다. 자리를 알려 주지 않은 것은 뒤에 둔다(준 순서대로).
+export function centerFirst(found, w, h) {
+  if (!Array.isArray(found)) return [];
+  const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+  const away = (one) => {
+    const box = one.boundingBox;
+    if (box && [box.x, box.y, box.width, box.height].every((v) => num(v) !== null)) return Math.hypot(box.x + box.width / 2 - w / 2, box.y + box.height / 2 - h / 2);
+    const points = Array.isArray(one.cornerPoints) ? one.cornerPoints.filter((p) => num(p?.x) !== null && num(p?.y) !== null) : [];
+    if (points.length) return Math.hypot(mean(points.map((p) => p.x)) - w / 2, mean(points.map((p) => p.y)) - h / 2);
+    return Infinity;
+  };
+  return found
+    .filter((one) => typeof one?.rawValue === 'string' && one.rawValue)
+    .map((one, order) => ({ text: one.rawValue, far: away(one), order }))
+    .sort((a, b) => (a.far === b.far ? a.order - b.order : a.far - b.far))
+    .map((one) => one.text);
+}
+
+// 카메라가 알려 준 기능(track.getCapabilities())에서 고른다 → { zoom: 바랄 배율(안 당기면 0), focus: 초점을 계속 맞추게 할 수 있는가 }
+// 당김은 기기에 맡긴다(주 카메라의 화소를 잘라 쓰는 것). 2배까지 안 되면 되는 데까지, 1.5배도 안 되면 당기지 않는다.
+export function cameraTuning(caps) {
+  const focus = Array.isArray(caps?.focusMode) && caps.focusMode.includes('continuous');
+  const max = num(caps?.zoom?.max);
+  const zoom = max !== null && max >= ZOOM_MIN ? Math.max(Math.min(ZOOM, max), num(caps.zoom.min) ?? 1) : 0;
+  return { zoom, focus };
+}
+
+// 당김이 실제로 먹었는가: 카메라가 알려 주는 지금 값(track.getSettings())으로 본다 → 그 배율, 안 먹었으면 0
+export function effectiveZoom(settings) {
+  const zoom = num(settings?.zoom);
+  return zoom !== null && zoom >= ZOOM_MIN ? zoom : 0;
+}
+
+// 더 큰 영상을 바랄 만한가: 지금 영상(w × h)이 작고 카메라가 더 큰 영상을 낼 수 있을 때만 { width, height }(가로로 긴 쪽 기준), 아니면 null
+export function sharperSize(caps, w, h) {
+  if (Math.max(w, h) >= SHARP_LONG) return null;
+  const a = num(caps?.width?.max);
+  const b = num(caps?.height?.max);
+  if (a === null || b === null) return null;
+  const long = Math.max(a, b);
+  const short = Math.min(a, b);
+  if (long < SHARP_LONG || short < SHARP_SHORT) return null;
+  return { width: Math.min(SHARP_MAX[0], long), height: Math.min(SHARP_MAX[1], short) };
+}
+
+// 미리보기를 얼마나 키워 보여 줄지(1~2배). zoom: 기기가 실제로 당긴 배율(없으면 0).
+// QR을 화면의 네모에 맞추려고 폰을 너무 가까이 대면 초점이 안 맞는다. 화소가 넉넉한 만큼 크게 보여 주면 조금 떨어져서도 QR이 네모에 찬다.
+// 화소가 넉넉한 정도 = 당긴 배율 × (짧은 변 ÷ 1080). 보이는 크기는 그 1.5배까지(모두 합쳐 1~2배), 기기가 당긴 만큼은 뺀다.
+export function previewScale(w, h, zoom) {
+  const short = Math.min(w, h);
+  if (!(short > 0)) return 1;
+  const pulled = Math.max(zoom || 0, 1);
+  const shown = Math.min(2, Math.max(1, (1.5 * pulled * short) / 1080));
+  return Math.round(Math.max(1, shown / pulled) * 100) / 100;
+}
+
+// 그림(RGBA 바이트)의 밝기 범위 → { low, high }(0~255, 초록 값으로 잰다). 그림이 없으면 null
+export function frameLevels(rgba) {
+  if (!rgba || !(rgba.length >= 4)) return null;
+  let low = 255;
+  let high = 0;
+  for (let i = 1; i < rgba.length; i += 4) {
+    if (rgba[i] < low) low = rgba[i];
+    if (rgba[i] > high) high = rgba[i];
+  }
+  return { low, high };
+}
+
+// 브라우저가 알려 주는 이름(navigator.userAgent)을 짧게: '아이폰 iOS 18.1 사파리 18', '안드로이드 14 카카오톡 안(크롬 130)'
+const IN_APPS = [
+  [/KAKAOTALK/i, '카카오톡 안'],
+  [/NAVER\(inapp/i, '네이버 앱 안'],
+  [/Instagram/i, '인스타그램 안'],
+  [/FBAN|FBAV/, '페이스북 안'],
+  [/\bLine\//, '라인 안'],
+  [/DaumApps/i, '다음 앱 안'],
+];
+const BROWSERS = [
+  [/SamsungBrowser\/(\d+)/, '삼성 인터넷'],
+  [/(?:EdgA|EdgiOS|Edg)\/(\d+)/, '엣지'],
+  [/Whale\/(\d+)/, '웨일'],
+  [/(?:FxiOS|Firefox)\/(\d+)/, '파이어폭스'],
+  [/(?:CriOS|Chrome)\/(\d+)/, '크롬'],
+  [/Version\/(\d+)[\d.]* (?:Mobile\/\S+ )?Safari/, '사파리'],
+];
+export function deviceTag(ua) {
+  if (typeof ua !== 'string' || !ua) return '알 수 없는 기기';
+  const pick = (re) => (ua.match(re) || [])[1] || '';
+  let os = 'PC';
+  if (/iPhone|iPad|iPod/.test(ua)) os = `${/iPad/.test(ua) ? '아이패드' : '아이폰'} iOS ${pick(/OS (\d+_\d+)/).replace('_', '.')}`.trim();
+  else if (/Android/.test(ua)) os = `안드로이드 ${pick(/Android (\d+(?:\.\d+)?)/)}`.trim();
+  const engine = pick(/Chrome\/(\d+)/);
+  const inApp = (IN_APPS.find(([re]) => re.test(ua)) || [])[1] || (/; wv\)/.test(ua) ? '앱 안' : '');
+  if (inApp) return `${os} ${inApp}${engine ? `(크롬 ${engine})` : ''}`;
+  const browser = BROWSERS.find(([re]) => re.test(ua));
+  return browser ? `${os} ${browser[1]} ${ua.match(browser[0])[1]}` : os;
+}
+
+// 안 읽힐 때 알려 달라고 할 한 줄(카메라 상태). QR에서 읽은 내용은 담지 않는다.
+//   frames: 지금까지 온 화면 수(셀 수 없는 브라우저는 null. 늘지 않으면 영상이 멈춘 것이다)
+//   zoom: 실제로 당긴 배율(0이면 못 당김), zoomCan: 당길 수 있는 카메라인가, levels: 화면 밝기 범위({ low, high } 또는 null)
+//   native: 기기의 해독 도구('on' 쓰는 중, 'held' 답이 없어 쉬게 함, 'none' 없음, 'dropped' 고장 나서 끔), worker: 앱이 가져온 해독 도구가 준비됐는가
+//   ms: 문제 없이 한 번 읽는 데 걸린 평균 시간, trouble: 마지막 문제(없으면 ''), device: 기기·브라우저 이름
+export function scanReport({ w, h, frames, zoom, zoomCan, levels, native, nativeTries, worker, workerTries, ms, trouble, device }) {
+  const pull = zoom > 0 ? `당김 ${zoom}배` : zoomCan ? '당김 안 먹음' : '당김 없음';
+  const byDevice =
+    native === 'on'
+      ? `기기 해독 ${nativeTries}번`
+      : native === 'held'
+        ? `기기 해독 멈춤(${nativeTries}번)`
+        : native === 'dropped'
+          ? `기기 해독 꺼짐(${nativeTries}번)`
+          : '기기 해독 없음';
+  return [
+    w > 0 && h > 0 ? `영상 ${w}×${h}` : '영상 없음',
+    Number.isInteger(frames) && frames >= 0 ? `화면 ${frames}장` : '',
+    pull,
+    levels ? `밝기 ${levels.low}~${levels.high}` : '',
+    byDevice,
+    worker ? `앱 해독 ${workerTries}번` : '앱 해독 없음',
+    ms > 0 ? `한 번 ${Math.round(ms)}ms` : '',
+    trouble ? `문제: ${trouble}` : '문제 없음',
+    device || '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+// ── 사진으로 읽기 ───────────────────────────────
+export const PHOTO_SIDE = 2000; // 사진은 긴 변을 이만큼으로 줄여 읽는다
+const PART = 0.6; // 큰 사진에서 잘라 읽는 조각의 크기(사진에 대한 비율)
+const PHOTO_TILE = 1600; // 사진 가운데를 줄이지 않고 읽는 조각의 한 변
+
 // 사진(w × h 픽셀)에서 차례로 읽어 볼 조각들. { x, y, w, h }는 사진에서 자를 자리, outW × outH는 읽을 때의 크기.
-//   1) 통째로(긴 변을 PHOTO_SIDE로 줄여서)
-//   2) 긴 변이 2,500픽셀을 넘는 큰 사진이면 네 귀퉁이에서 60%씩: 사진 속의 작은 QR이 더 크게 읽힌다.
+//   1) 통째로(긴 변을 PHOTO_SIDE로 줄여서): 크게 찍힌 QR
+//   2) 통째로 읽을 때 줄어드는 큰 사진이면, 가운데를 줄이지 않고(PHOTO_TILE까지)
+//   3) 가운데를 2배로 키워서: 작게 찍힌 QR
+//   4) 긴 변이 2,500픽셀을 넘는 큰 사진이면 네 귀퉁이에서 60%씩: 가운데가 아닌 곳의 작은 QR.
 //      조각이 40%씩 겹치므로, 폭이 사진의 20% 이하인 QR은 어느 한 조각에 온전히 들어간다.
 export function photoParts(w, h) {
   if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) return [];
-  const part = (x, y, pw, ph) => {
-    const scale = Math.min(1, PHOTO_SIDE / Math.max(pw, ph));
-    return { x, y, w: pw, h: ph, outW: Math.max(1, Math.round(pw * scale)), outH: Math.max(1, Math.round(ph * scale)) };
-  };
+  const part = (x, y, pw, ph, scale = Math.min(1, PHOTO_SIDE / Math.max(pw, ph))) => ({ x, y, w: pw, h: ph, outW: Math.max(1, Math.round(pw * scale)), outH: Math.max(1, Math.round(ph * scale)) });
+  const middle = (pw, ph, scale) => part(Math.round((w - pw) / 2), Math.round((h - ph) / 2), pw, ph, scale);
   const parts = [part(0, 0, w, h)];
+  if (Math.max(w, h) > PHOTO_SIDE) parts.push(middle(Math.min(w, PHOTO_TILE), Math.min(h, PHOTO_TILE), 1));
+  const half = Math.floor(Math.min(w, h, PHOTO_TILE) / 2);
+  if (half >= 160) parts.push(middle(half, half, 2));
   if (Math.max(w, h) > PHOTO_SIDE * 1.25) {
     const pw = Math.round(w * PART);
     const ph = Math.round(h * PART);

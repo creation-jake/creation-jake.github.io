@@ -1,17 +1,57 @@
 // QR 당첨 확인 화면: 용지의 QR을 카메라나 사진으로 읽어, 그 회차 당첨번호와 견준 등수를 보여 준다.
-// 계산은 qr-core.js에 있고, QR 해독은 qr-scanner(MIT 라이선스, qr-scanner.LICENSE.txt)에 맡긴다.
+// 계산은 qr-core.js에 있고, QR 해독은 브라우저에 해독기가 있으면 그것과 qr-scanner(MIT 라이선스, qr-scanner.LICENSE.txt)의 워커에 함께 맡긴다.
 // 카메라는 여기서 직접 켜고 끈다: 누를 때만 켜고, 읽었거나 이 화면을 떠나면 바로 끈다.
 // QR에서 읽은 글은 회차와 번호만 꺼내고 버린다: 저장하지 않고, 어디로도 보내지 않고, QR 안의 주소를 열지 않는다.
 // 읽은 용지는 화면을 닫거나 다음 용지를 읽기 시작할 때까지만 기억한다.
-import { parseTicket, judgeTicket, ticketStatus, rankName, scanRegion, photoParts, KIND_NAME, FIXED_PRIZE } from './qr-core.js';
+import {
+  parseTicket,
+  judgeTicket,
+  ticketStatus,
+  rankName,
+  scanPasses,
+  centerFirst,
+  photoParts,
+  cameraTuning,
+  effectiveZoom,
+  sharperSize,
+  previewScale,
+  frameLevels,
+  deviceTag,
+  scanReport,
+  KIND_NAME,
+  FIXED_PRIZE,
+} from './qr-core.js';
 
-const SCAN_GAP_MS = 160; // 카메라 화면을 읽는 간격
+const SCAN_GAP_MS = 60; // 카메라 화면을 한 번 읽고 쉬는 시간
 const IDLE_OFF_MS = 90000; // 카메라를 켠 뒤 이만큼 지나도록 못 읽으면 끈다
-const MAX_ERRORS = 8; // 해독기가 연달아 이만큼 고장 나면 카메라를 끈다
-const SWAP_WAIT_MS = 5000; // 내장 해독기를 워커로 바꾸는 일은 이만큼만 기다린다
+const MAX_ERRORS = 8; // 읽을 해독기가 없는 채로 연달아 이만큼 실패하면 카메라를 끈다
+const TOOLS_WAIT_MS = 15000; // 해독 도구를 받는 일은 이만큼만 기다린다
+const NATIVE_ASK_WAIT_MS = 1500; // 앱 해독기를 못 받았을 때, 기기의 해독기가 준비되는지 이만큼만 기다려 본다
+const NATIVE_WAIT_MS = 2500; // 기기 해독기의 답은 이만큼만 기다린다(끝나지 않는 해독에 멈춰 서지 않게)
+const WORKER_WAIT_MS = 4000; // 앱 해독기(워커)의 답은 이만큼만 기다린다
+const NATIVE_MAX_ERRORS = 2; // 기기 해독기가 연달아 이만큼 실패하면(고장이든 답이 없든) 더 쓰지 않는다
+const WORKER_MAX_ERRORS = 2; // 앱 해독기가 연달아 이만큼 고장 나면 버린다(답이 없을 때는 바로 버린다)
+const WORKER_MAX_RENEWALS = 2; // 한 번 읽는 동안(카메라를 켠 한 번, 사진 한 장) 앱 해독기를 새로 만들어 보는 횟수
+const RENEW_WAIT_MS = 3000; // 앱 해독기를 새로 만드는 일은 이만큼만 기다린다
+const TUNE_WAIT_MS = 2000; // 카메라 설정을 바꾸는 일의 답은 이만큼만 기다린다(답이 끝내 오지 않는 카메라가 있다)
+const SETTLE_MS = 200; // 바꾼 설정이 카메라가 알려 주는 값에 보이기까지 기다려 보는 시간
+const CAMERA_ASK_GAP_MS = 1000; // 카메라 설정을 바꾼 뒤 이만큼은 지켜보고 다음 것을 바란다
+const CAMERA_MAX_FIXES = 2; // 작아진 영상 되돌리기, 풀린 초점 다시 맞추기는 각각 이만큼만 해 본다
+const SHRUNK = 0.6; // 영상의 화소 수가 가장 컸을 때의 이 비율 밑으로 줄면 작아진 것으로 본다
+const SHARPER_AFTER_MS = 2500; // 못 당기는 카메라에서 이만큼 못 읽으면 더 큰 영상을 바란다
+const TIP1_AFTER_MS = 6000; // 이만큼 못 읽으면 안내를 바꾼다
+const TIP2_AFTER_MS = 15000;
+const REPORT_EVERY_MS = 500; // 카메라 상태 줄을 고쳐 쓰는 간격
+const REPORT_HOLD_MS = 30000; // 복사가 막혀 상태 줄을 골라 둔 뒤 이만큼은 고쳐 쓰지 않는다(고른 것이 풀리지 않게)
 // 뒤쪽 카메라를, 작은 QR도 읽히게 되도록 큰 화면으로
 const CAMERA = { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } };
-const AIM = '용지의 QR을 네모 안에 맞춰 주세요.';
+const SIZE = { width: CAMERA.video.width, height: CAMERA.video.height }; // 처음 바란 영상 크기
+const AIM = 'QR을 네모 안에 맞춰 주세요. 흐리게 보이면 조금 멀리 떼 주세요.';
+const TIP1 = '아직 못 읽었어요. QR이 또렷하게 보이게 조금 멀리 떼거나 밝은 곳에서 비춰 주세요.';
+const TIP2 = '계속 안 읽히면 용지를 사진으로 찍어 사진에서 읽기로 골라 주세요.';
+// 믿고 쓸 해독기가 없을 때(앱 해독기는 못 쓰고, 기기의 해독기는 아직 한 번도 읽어 낸 적이 없다)
+const WEAK = '이 브라우저에서는 QR이 잘 안 읽힐 수 있어요. 계속 안 읽히면 사진에서 읽기를 쓰거나 다른 브라우저로 열어 주세요.';
+const TIPS = [AIM, TIP1, TIP2, WEAK];
 
 const REASON = {
   empty: 'QR에 내용이 없어요.',
@@ -25,6 +65,14 @@ const REASON = {
 const refusal = (reason, tail) => (reason === 'broken' ? REASON.broken : `${REASON[reason]} ${tail}`);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 정한 시간 안에 끝나지 않으면 오류로 친다(끝나지 않는 일을 붙들고 멈춰 서지 않게)
+function within(promise, ms) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timeout')), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 const dots = (ymd) => ymd.replaceAll('-', '.');
 const plain = (html) => html.replace(/<[^>]+>/g, '');
 const sameDraw = (a, b) => a === b || (a.length === b.length && a.every((v, i) => v === b[i]));
@@ -68,11 +116,18 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
   // sure: 알려진 모양과 다른 QR의 번호를 사용자가 용지와 같다고 확인했는가
   const ui = { ticket: null, outcome: null, sure: false, camera: 'off' };
   let scanner = null; // qr-scanner(처음 쓸 때 받는다)
-  let engine = null; // 해독기: 브라우저에 있으면 그것(BarcodeDetector), 없으면 qr-scanner의 워커
-  let loading = null; // 해독기를 받는 일
-  let swapping = null; // 내장 해독기를 워커로 바꾸는 일
-  let era = 0; // 해독기를 버릴 때마다 올린다: 버리기 전에 만들기 시작한 워커가 늦게 와도 쓰지 않게
-  let line = Promise.resolve(); // 해독은 한 번에 하나씩 한다: 같은 캔버스(work)를 둘이 함께 쓰지 않게 줄을 세운다
+  let worker = null; // 앱이 가져온 해독기(qr-scanner의 워커)
+  let native = null; // 기기의 해독기(BarcodeDetector). 있는 브라우저에서만
+  let nativeState = 'none'; // none 없음(또는 아직 모름) | on 쓰는 중 | dropped 고장 나서 끔
+  let nativeAsk = null; // 기기의 해독기가 있는지 묻는 일
+  let nativeProven = false; // 기기의 해독기가 이 화면에서 QR을 읽어 낸 적이 있는가(있으면 "없다"는 답도 믿는다)
+  let nativeHeld = false; // 기기의 해독기에 맡긴 해독이 아직 안 끝났는가(끝날 때까지 더 맡기지 않는다)
+  let nativeFails = 0; // 연달아 실패한 횟수(고장이든 답이 없든)
+  let workerErrors = 0;
+  let renewals = 0; // 이번 읽기(카메라를 켠 한 번, 사진 한 장)에서 앱 해독기를 새로 만들어 본 횟수
+  let loading = null; // 해독 도구를 받는 일
+  let era = 0; // 워커를 버릴 때마다 올린다: 버리기 전에 만들기 시작한 워커가 늦게 와도 쓰지 않게
+  let line = Promise.resolve(); // 해독은 한 번에 하나씩 한다: 같은 캔버스(work, shot)를 둘이 함께 쓰지 않게 줄을 세운다
   let stream = null;
   let run = 0; // 카메라를 켜고 끌 때마다 올린다: 늦게 끝난 일이 새 상태를 덮어쓰지 않게
   let photoRun = 0; // 사진 읽기를 시작할 때마다(그리고 카메라를 켤 때) 올린다
@@ -80,8 +135,20 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
   let reading = 0; // 읽고 있는 사진 수
   let decoding = 0; // 해독기에 넘겼거나 줄을 서 있는 그림 수
   let idle = 0;
+  let ticker = 0; // 켠 카메라를 지켜보는 시계
+  let counting = null; // 화면 수를 세는 일: { video, id }
+  let reportHeld = 0; // 이때까지는 카메라 상태 줄을 고쳐 쓰지 않는다
   const fetched = new Map(); // 이번에 받아 본 회차(같은 용지를 다시 읽을 때 또 받지 않게)
-  const work = document.createElement('canvas'); // 해독기에 넘길 그림
+  // 카메라를 켠 한 번의 상태: 안 읽힐 때 알려 달라고 할 한 줄에 쓴다(QR에서 읽은 내용은 담지 않는다).
+  // 켤 때마다 새로 만든다: 앞서 켰던 카메라나 사진 읽기의 늦은 일이 섞여 들지 않게.
+  const blank = () => ({ started: false, w: 0, h: 0, frames: null, zoom: 0, zoomCan: false, levels: null, nativeTries: 0, workerTries: 0, passes: 0, spent: 0, trouble: '', weak: false });
+  let stats = blank(); // 마지막으로 켠 카메라의 상태
+  // 그림을 자주 읽어 내는 캔버스들이라 그에 맞게 만든다
+  const pen = (canvas) => canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+  const work = document.createElement('canvas'); // qr-scanner가 워커에 넘길 그림을 옮겨 그리는 곳
+  pen(work);
+  const shot = document.createElement('canvas'); // 카메라 화면에서 읽을 자리를 옮겨 그린 것
+  const shotPen = pen(shot);
   const $ = (id) => root.querySelector(`#${id}`);
   const say = (text) => {
     $('qr-msg').textContent = text;
@@ -115,6 +182,24 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
       }사진과 QR에서 읽은 내용은 이 기기 안에서만 쓰고, 저장하거나 어디로 보내지 않아요.${
         fetchDraw ? ' 다만 받아 둔 기록에 없는 회차의 용지는 회차 번호만 동행복권에 보내 당첨번호를 받아 와요.' : ''
       }</p>
+      ${
+        live
+          ? `<details id="qr-help">
+        <summary>잘 안 읽힐 때</summary>
+        <div class="explain">
+          <ul class="tips">
+            <li>QR이 화면의 네모 안에 들어오게 비춰 주세요. 흐리게 보이면 폰을 조금 멀리 떼면 또렷해져요.</li>
+            <li>어두우면 잘 안 읽혀요. 밝은 곳에서, 용지를 평평하게 펴고 비춰 주세요.</li>
+            <li>그래도 안 되면 용지를 사진으로 찍은 뒤, 사진에서 읽기로 그 사진을 골라 주세요.</li>
+          </ul>
+          <p class="hint">계속 안 되면 아래 한 줄을 알려 주세요. 카메라 상태만 적혀 있고, QR에서 읽은 내용은 들어 있지 않아요.</p>
+          <p class="report" id="qr-report">아직 카메라를 켜지 않았어요.</p>
+          <button class="btn" type="button" data-act="qr-copy">이 줄 복사</button>
+          <p class="msg" id="qr-help-msg" role="status"></p>
+        </div>
+      </details>`
+          : ''
+      }
     </section>
     <div id="qr-out"></div>
     <section class="card" aria-labelledby="qr-lic-h">
@@ -130,83 +215,195 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
       </details>
     </section>`;
 
-  // ── QR 해독기 ───────────────────────────────
-  // 해독기를 받아 둔다. 카메라와 사진이 거의 같이 불러도 한 번만 받는다(워커를 둘 만들지 않게). 못 받으면 다음에 다시 받는다.
-  function loadScanner() {
-    loading ??= (async () => {
-      scanner = (await import('./qr-scanner.min.js')).default;
-      engine = await scanner.createQrEngine();
-    })().catch((err) => {
+  // ── QR 해독 도구 ───────────────────────────────
+  // 해독기는 둘을 함께 쓴다.
+  //   기기의 해독기(BarcodeDetector): 있는 브라우저에서 먼저 써 본다. 빠르고 작은 QR도 잘 읽는다. 다만 폰에 따라 오류 없이 "없다"고만 답하거나
+  //     준비가 끝나지 않는 것이 있어서, 이것만 믿지 않는다.
+  //   앱이 가져온 해독기(qr-scanner의 워커): 늘 준비해 두고, 기기의 해독기가 못 찾으면 이것으로도 읽는다.
+  // 기기의 해독기가 있는지 묻는다. 답이 끝내 오지 않는 기기가 있어서 읽기는 이것을 기다리지 않고, 준비되는 대로 쓴다.
+  function askNative() {
+    if (nativeAsk) return nativeAsk;
+    const Detector = window.BarcodeDetector;
+    nativeAsk = Detector?.getSupportedFormats
+      ? Promise.resolve()
+          .then(() => Detector.getSupportedFormats())
+          .then((formats) => {
+            if (nativeState !== 'none' || !formats.includes('qr_code')) return;
+            native = new Detector({ formats: ['qr_code'] });
+            nativeState = 'on';
+          })
+          .catch(() => {}) // 못 쓰는 기기: 앱 해독기로만 읽는다
+      : Promise.resolve();
+    return nativeAsk;
+  }
+
+  // 앱 해독기를 받아 만든다. 정한 시간을 넘겨 늦게 만들어져도 버리지 않고 둔다(다음에 읽을 때 바로 쓴다).
+  async function prepare() {
+    const mine = era;
+    scanner ??= (await import('./qr-scanner.min.js')).default;
+    const made = (await import('./qr-scanner-worker.min.js')).createWorker();
+    // 받는 사이에 해독기를 버렸거나 이미 받아 둔 것이 있으면 쓰지 않는다
+    if (mine !== era || worker) made.terminate();
+    else worker = made;
+  }
+
+  // 해독 도구를 받아 둔다. 카메라와 사진이 거의 같이 불러도 한 번만 받는다(워커를 둘 만들지 않게).
+  // 못 받거나 정한 시간 안에 안 끝나면 오류로 알리고, 다음에 다시 받는다.
+  function loadTools() {
+    askNative();
+    if (worker) return Promise.resolve();
+    loading ??= within(prepare(), TOOLS_WAIT_MS).catch((err) => {
       loading = null;
       throw err;
     });
     return loading;
   }
 
-  // 내장 해독기 대신 qr-scanner의 워커를 쓰게 바꾼다(한 번에 하나만). 못 바꿔도 읽기는 된다: 다음 해독 때 다시 바꿔 본다.
-  // 워커를 받는 일이 끝나지 않아도 해독 줄이 멈춰 서지 않게 정한 시간만 기다린다.
-  // 기다리다 그만둔 뒤나 해독기를 버린 뒤에 온 워커는 쓰지 않고 닫는다.
-  function useWorker() {
-    swapping ??= new Promise((resolve) => {
-      const mine = era;
-      let waiting = true;
-      const done = () => {
-        if (!waiting) return false;
-        waiting = false;
-        swapping = null;
-        resolve();
-        return true;
-      };
-      setTimeout(done, SWAP_WAIT_MS);
-      scanner.createQrEngine().then(
-        (made) => {
-          if (done() && mine === era) engine = made;
-          else if (made instanceof Worker) made.terminate();
-        },
-        () => done(),
-      );
-    });
-    return swapping;
+  // 읽을 준비가 되기를 기다린다 → 쓸 해독기가 하나라도 있는가.
+  // 앱 해독기를 못 받아도(워커를 막아 둔 브라우저, 끊긴 인터넷) 기기의 해독기가 있으면 그것으로 읽는다.
+  async function toolsReady(ready = loadTools()) {
+    try {
+      await ready;
+      return true;
+    } catch {
+      // 아래에서 기기의 해독기를 본다
+    }
+    await within(askNative(), NATIVE_ASK_WAIT_MS).catch(() => {});
+    return !!worker || !!native; // 그 사이 앱 해독기가 늦게라도 왔으면 그것으로 읽는다
   }
 
-  // 해독기가 계속 고장 나면 버린다: 다음에 읽을 때 새로 받는다(고장 난 워커를 붙들고 있지 않게)
-  function dropEngine() {
+  // 고장 난 워커를 버린다(고장 난 것을 붙들고 있지 않게)
+  function dropWorker() {
     era += 1;
-    if (engine instanceof Worker) engine.terminate();
-    engine = null;
+    worker?.terminate();
+    worker = null;
     loading = null;
+    workerErrors = 0;
   }
 
   // 쓰지 않을 때는 해독용 캔버스가 그림을 붙들고 있지 않게 줄여 둔다
   function rest() {
     if (decoding || reading || ui.camera !== 'off') return;
-    work.width = 1;
-    work.height = 1;
+    for (const canvas of [work, shot]) {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
   }
 
-  async function decodeNow(source, region) {
+  // 해독기의 문제를 카메라 상태에 남긴다(무엇이, 어떻게)
+  function note(tally, who, err) {
+    if (!tally) return;
+    const kind = err?.message === 'timeout' ? '시간 초과' : `오류${err?.name && err.name !== 'Error' ? `(${err.name})` : ''}`;
+    tally.trouble = `${who} ${kind}`;
+  }
+
+  // 그림에서 QR 글들을 읽는다 → { texts: 읽은 글들(못 찾으면 빈 배열), weak: 믿을 만한 답을 못 받았는가 }.
+  // 쓸 해독기가 없거나 써 본 것이 모두 고장이면 오류를 던진다.
+  //   paint(): 읽을 그림을 그려 그 캔버스를 준다. 이 해독의 차례가 왔을 때 부른다(줄을 서 있는 동안에는 다른 읽기가 같은 캔버스를 쓴다).
+  //   alive(): 이 읽기가 아직 쓸모 있는가(카메라를 껐거나 다른 사진을 골랐으면 아니다: 그때는 더 읽지 않는다)
+  //   tally: 횟수와 문제를 적을 곳(카메라를 켠 한 번의 상태. 사진은 null)
+  async function readNow(paint, alive, tally) {
+    const nothing = { texts: [], weak: false };
     try {
-      const found = await scanner.scanImage(source, { scanRegion: region, qrEngine: engine, canvas: work, returnDetailedScanResult: true });
-      return found.data;
-    } catch (err) {
-      // "QR이 없다"는 답은 해독기마다 모양이 다르다: 워커는 NO_QR_CODE_FOUND 글 그대로 던지고,
-      // 브라우저 내장 해독기(BarcodeDetector) 길은 그 앞에 'Scanner error: '를 붙여 던진다. 둘 다 고장이 아니다.
-      if (String(err?.message ?? err).endsWith(scanner.NO_QR_CODE_FOUND)) return null;
-      throw err;
+      if (!alive()) return nothing;
+      const canvas = paint();
+      if (!canvas) return nothing;
+      // 앱 해독기가 없으면 다시 받기 시작한다(이번 그림은 기다리지 않는다). 정한 횟수까지만: 끝없이 새로 만들지 않는다.
+      if (!worker && !loading && renewals < WORKER_MAX_RENEWALS) {
+        renewals += 1;
+        loadTools().catch(() => {});
+      }
+      const began = performance.now();
+      // 문제 없이 읽은 것만 걸린 시간에 넣는다(기다리다 만 시간까지 넣으면 한 번 읽는 시간이 부풀려진다)
+      const timed = () => {
+        if (!tally) return;
+        tally.passes += 1;
+        tally.spent += performance.now() - began;
+      };
+      let clean = true; // 고장이나 시간 초과 없이 끝났는가
+      let trusted = false; // 믿을 만한 "QR이 없다"는 답을 받았는가
+      let silent = false; // 기기의 해독기가, 읽어 낸 적도 없이 "없다"고만 했는가
+      if (native && !nativeHeld) {
+        if (tally) tally.nativeTries += 1;
+        const using = native;
+        let call = null;
+        try {
+          call = Promise.resolve(using.detect(canvas));
+          const found = await within(call, NATIVE_WAIT_MS);
+          nativeFails = 0;
+          const texts = centerFirst(found, canvas.width, canvas.height);
+          if (texts.length) {
+            nativeProven = true;
+            timed();
+            return { texts, weak: false };
+          }
+          if (nativeProven) trusted = true;
+          else silent = true;
+        } catch (err) {
+          clean = false;
+          note(tally, '기기 해독', err);
+          if (call && err?.message === 'timeout') {
+            // 아직 끝나지 않은 해독이다: 끝날 때까지 이 해독기에 더 맡기지 않는다(답 없는 일을 쌓지 않게)
+            nativeHeld = true;
+            const release = () => {
+              nativeHeld = false;
+            };
+            call.then(release, release);
+          }
+          nativeFails += 1;
+          if (native === using && nativeFails >= NATIVE_MAX_ERRORS) {
+            native = null;
+            nativeState = 'dropped';
+          }
+        }
+        if (!alive()) return nothing; // 기다리는 사이 이 읽기가 쓸모없어졌다: 캔버스에는 이미 다른 그림이 있을 수 있다
+      }
+      if (worker) {
+        if (tally) tally.workerTries += 1;
+        const using = worker;
+        try {
+          const found = await within(scanner.scanImage(canvas, { qrEngine: using, canvas: work, returnDetailedScanResult: true }), WORKER_WAIT_MS);
+          workerErrors = 0;
+          if (clean) timed();
+          return { texts: [found.data], weak: false };
+        } catch (err) {
+          // "QR이 없다"는 답은 고장이 아니다
+          if (String(err?.message ?? err).endsWith(scanner.NO_QR_CODE_FOUND)) {
+            workerErrors = 0;
+            trusted = true;
+          } else {
+            clean = false;
+            note(tally, '앱 해독', err);
+            workerErrors += 1;
+            // 답이 없는 워커는 바로 버리고(같은 워커에 일을 쌓지 않게), 오류는 연달아 나면 버린다. 새로 만드는 것은 정한 횟수까지만.
+            if ((err?.message === 'timeout' || workerErrors >= WORKER_MAX_ERRORS) && worker === using) {
+              dropWorker();
+              // 이 읽기가 이미 쓸모없어졌으면 새로 만들지 않는다(다음에 읽을 때 만든다)
+              if (alive() && renewals < WORKER_MAX_RENEWALS) {
+                renewals += 1;
+                await within(loadTools(), RENEW_WAIT_MS).catch(() => {}); // 오래 걸리면 기다리지 않고, 다음 그림부터 다시 본다
+              }
+            }
+          }
+        }
+      }
+      if (trusted) {
+        if (clean) timed();
+        return nothing;
+      }
+      // 믿을 만한 답을 못 받았다. 기기의 해독기가 "없다"고는 했으면(멀쩡한 해독기일 수도 있다) 읽기는 이어 가되 그렇다고 알린다.
+      if (silent) return { texts: [], weak: true };
+      throw new Error('해독기 고장');
     } finally {
-      // 내장 해독기가 고장 나면 qr-scanner가 그것을 끄고(_disableBarcodeDetector) 이번 한 번은 임시 워커로 읽는다.
-      // 다음부터는 우리 워커 하나를 계속 쓴다. 이 표시는 qr-scanner 1.4.2의 안쪽 이름이라, 판을 올릴 때 다시 확인한다.
-      if (scanner._disableBarcodeDetector && engine && !(engine instanceof Worker)) await useWorker();
       decoding -= 1;
       rest();
     }
   }
 
-  // 그림(카메라 화면이나 캔버스)에서 QR 글을 읽는다. QR이 없으면 null을 주고, 해독기가 고장 나면 오류를 던진다.
-  // 앞선 해독이 끝난 뒤에 시작한다.
-  function decode(source, region) {
+  // 해독은 한 번에 하나씩 한다: 앞선 해독이 끝난 뒤에 시작한다.
+  function read(paint, alive = () => true, tally = null) {
     decoding += 1;
-    const turn = line.then(() => decodeNow(source, region));
+    const turn = line.then(() => readNow(paint, alive, tally));
     line = turn.catch(() => {});
     return turn;
   }
@@ -220,9 +417,35 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     btn.classList.toggle('primary', !on);
   }
 
+  // 안 읽힐 때 알려 달라고 할 한 줄: 카메라 상태만 적는다(QR에서 읽은 내용은 넣지 않는다)
+  function paintReport() {
+    const where = $('qr-report');
+    if (!where || Date.now() < reportHeld) return;
+    where.textContent = stats.started
+      ? scanReport({
+          ...stats,
+          native: nativeState === 'on' && nativeHeld ? 'held' : nativeState,
+          worker: !!worker,
+          ms: stats.passes ? stats.spent / stats.passes : 0,
+          device: deviceTag(navigator.userAgent),
+        })
+      : '아직 카메라를 켜지 않았어요.';
+  }
+
+  // 미리보기를 알맞게 키운다(읽는 것은 영상의 화소 그대로다)
+  function fit(video, tally) {
+    const scale = previewScale(video.videoWidth, video.videoHeight, tally.zoom);
+    video.style.transform = scale > 1 ? `scale(${scale})` : '';
+  }
+
   function stopCamera() {
     run += 1;
     clearTimeout(idle);
+    clearInterval(ticker);
+    if (counting) {
+      counting.video.cancelVideoFrameCallback?.(counting.id);
+      counting = null;
+    }
     if (stream) {
       for (const track of stream.getTracks()) track.stop();
       stream = null;
@@ -231,12 +454,14 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     if (video) {
       video.pause();
       video.srcObject = null;
+      video.style.transform = '';
       $('qr-scan').hidden = true;
     }
     if (ui.camera !== 'off') {
       ui.camera = 'off';
       paintCamera();
     }
+    paintReport();
     rest();
   }
 
@@ -247,17 +472,169 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     say('');
   }
 
-  // 되는 기기에서만: 초점을 계속 맞추고, 작은 QR이 크게 보이게 2배로 당긴다. 안 돼도 그대로 읽는다.
-  // 한 번에 보낸다: 따로 보내면 뒤에 보낸 것이 앞의 것과 처음에 바란 화면 크기를 지운다.
-  function tune(track) {
+  // 카메라가 알려 주는 지금 값(알려 주지 않으면 빈 것)
+  function settingsOf(track) {
     try {
-      const caps = track?.getCapabilities?.() ?? {};
-      const advanced = [];
-      if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) advanced.push({ focusMode: 'continuous' });
-      if (caps.zoom && caps.zoom.max >= 2) advanced.push({ zoom: Math.max(caps.zoom.min ?? 1, 2) });
-      if (advanced.length) track.applyConstraints({ ...CAMERA.video, advanced }).catch(() => {}); // 이 카메라에서는 안 되는 설정
+      return track.getSettings?.() ?? {};
     } catch {
-      // 카메라 설정을 알려 주지 않는 기기: 그대로 읽는다
+      return {};
+    }
+  }
+
+  // 켠 카메라를 지켜본다. 해독과 따로 돈다(해독이 오래 걸려도 안내와 상태 줄은 제때 바뀐다). 카메라를 끄면 멈춘다.
+  //   처음 한 번: 되는 기기에서는 작은 QR이 크게 찍히게 2배쯤 당기고, 초점을 계속 맞추게 한다. 안 돼도 그대로 읽는다.
+  //     당김은 따로 바란다: 화면 크기와 섞어 보내면 거절하는 브라우저가 있다. 그렇게 안 되면 화면 크기와 함께 한 번 더 바란다.
+  //     됐다고 답하고 그대로인 카메라가 있어서, 카메라가 알려 주는 지금 값으로 확인한다(값이 늦게 보이는 카메라는 아래에서 다시 본다).
+  //   그 뒤로 정한 간격마다: 못 읽는 동안의 안내, 바뀐 당김, 작아진 영상 되돌리기, 더 큰 영상 바라기, 풀린 초점, 상태 줄.
+  //   설정은 한 번에 하나씩, 정한 시간만 기다려 바란다(답이 끝내 오지 않는 카메라가 있다). 꺼진 카메라에는 바라지 않는다.
+  function watch(mine, video, track, tally) {
+    const since = Date.now();
+    const alive = () => mine === run && track.readyState !== 'ended';
+    let want = { zoom: 0, focus: false };
+    let caps = null; // 카메라가 알려 준 기능(처음 맞추기가 끝나면 들어온다)
+    let busy = false; // 바란 것의 답을 기다리는 중인가
+    let askedAt = 0; // 마지막으로 바란 때
+    let best = video.videoWidth * video.videoHeight; // 가장 컸던 영상의 화소 수
+    let sharper = false; // 더 큰 영상을 바랐는가(한 번만 바란다)
+    let resized = 0; // 작아진 영상을 되돌려 달라고 한 횟수
+    let refocused = 0; // 풀린 초점을 다시 맞추라고 한 횟수
+    let stuck = 0; // 바란 것에 답이 없던 횟수
+
+    // 카메라에 설정을 바란다 → 'ok' 받았다 | 'refused' 이렇게는 안 받는다 | 'stuck' 답이 없다 | 'gone' 카메라가 꺼졌다
+    const ask = async (constraints) => {
+      if (!alive()) return 'gone';
+      if (busy) return 'stuck'; // 앞서 바란 것이 아직 안 끝났다: 겹쳐 바라지 않는다
+      busy = true;
+      let call;
+      try {
+        call = Promise.resolve(track.applyConstraints(constraints));
+      } catch {
+        call = Promise.reject(new Error('refused'));
+      }
+      // 기다리기를 그만둔 뒤에도, 카메라가 그 요청을 끝내야 다음 것을 바란다
+      const free = () => {
+        busy = false;
+        askedAt = Date.now();
+      };
+      call.then(free, free);
+      try {
+        await within(call, TUNE_WAIT_MS);
+        return alive() ? 'ok' : 'gone';
+      } catch (err) {
+        if (!alive()) return 'gone';
+        if (err?.message !== 'timeout') return 'refused';
+        stuck += 1;
+        return 'stuck';
+      }
+    };
+    // 실제로 당겨져 있는 배율을 다시 본다(바뀌었으면 미리보기도 맞춘다)
+    const zoomed = () => {
+      const zoom = effectiveZoom(settingsOf(track));
+      if (zoom !== tally.zoom) {
+        tally.zoom = zoom;
+        fit(video, tally);
+      }
+      return zoom;
+    };
+    const focusShape = () => ({ advanced: [{ focusMode: 'continuous', ...(tally.zoom ? { zoom: tally.zoom } : {}) }] });
+
+    (async () => {
+      let got = {};
+      try {
+        got = track.getCapabilities?.() ?? {};
+      } catch {
+        // 기능을 알려 주지 않는 기기: 그대로 읽는다
+      }
+      want = cameraTuning(got);
+      tally.zoomCan = want.zoom > 0;
+      if (want.zoom && !zoomed()) {
+        for (const shape of [{ advanced: [{ zoom: want.zoom }] }, { ...SIZE, advanced: [{ zoom: want.zoom }] }]) {
+          const answer = await ask(shape);
+          if (answer === 'gone') return;
+          if (answer === 'stuck') break;
+          if (answer === 'refused') continue; // 이렇게는 안 받는 카메라: 다른 모양으로 바라 본다
+          if (!zoomed()) {
+            await sleep(SETTLE_MS);
+            if (!alive()) return;
+          }
+          if (zoomed()) break;
+        }
+      }
+      if (want.focus && !stuck) {
+        if ((await ask(focusShape())) === 'gone') return;
+        zoomed();
+      }
+      caps = got;
+    })();
+
+    // 화면이 계속 오는지 센다(셀 수 있는 브라우저에서만): 영상이 멈춰 있으면 이 수가 늘지 않는다
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      tally.frames = 0;
+      const count = () => {
+        if (mine !== run) return;
+        tally.frames += 1;
+        counting = { video, id: video.requestVideoFrameCallback(count) };
+      };
+      counting = { video, id: video.requestVideoFrameCallback(count) };
+    }
+
+    ticker = setInterval(() => {
+      if (!alive()) return;
+      const now = Date.now();
+      const waited = now - since;
+      // 못 읽은 채 시간이 지나면 무엇을 해 보라고 알려 준다(다른 안내가 떠 있으면 그대로 둔다)
+      const tip = tally.weak ? (waited >= TIP1_AFTER_MS ? WEAK : AIM) : waited >= TIP2_AFTER_MS ? TIP2 : waited >= TIP1_AFTER_MS ? TIP1 : AIM;
+      const shown = $('qr-msg').textContent;
+      if (shown !== tip && TIPS.includes(shown)) say(tip);
+      zoomed(); // 바꾼 당김이 조금 늦게 보이는 카메라가 있어서 다시 본다
+      const area = video.videoWidth * video.videoHeight;
+      best = Math.max(best, area);
+      // 바란 것이 끝나기 전에는 다른 것을 바라지 않는다. 늦게라도 끝난 카메라에는 더 큰 영상까지만 바라 보고, 또 답이 없으면 그만둔다.
+      if (caps && !busy && stuck < 2 && now - askedAt >= CAMERA_ASK_GAP_MS) {
+        if (area > 0 && area < best * SHRUNK && resized < CAMERA_MAX_FIXES) {
+          // 영상이 눈에 띄게 작아졌다(당기거나 더 큰 영상을 바란 뒤에 그러는 카메라가 있다): 처음 바란 크기로 되돌린다. 당김은 둔다.
+          resized += 1;
+          (async () => {
+            if (tally.zoom && (await ask({ ...SIZE, advanced: [{ zoom: tally.zoom }] })) !== 'refused') return;
+            await ask(SIZE);
+          })();
+        } else if (!sharper && !tally.zoom && waited >= SHARPER_AFTER_MS) {
+          // 못 당기는 카메라에서 잠깐 못 읽었으면, 낼 수 있는 더 큰 영상을 바란다: 화소가 늘어 작은 QR도 읽힌다. 안 되면 그대로 읽는다.
+          sharper = true;
+          const size = sharperSize(caps, video.videoWidth, video.videoHeight);
+          if (size) ask({ width: { ideal: size.width }, height: { ideal: size.height } });
+        } else if (want.focus && !stuck && refocused < CAMERA_MAX_FIXES) {
+          // 다른 설정을 바꾸는 사이 초점 설정이 풀렸으면 다시 바란다
+          const mode = settingsOf(track).focusMode;
+          if (typeof mode === 'string' && mode !== 'continuous') {
+            refocused += 1;
+            ask(focusShape());
+          }
+        }
+      }
+      if (track.muted && !tally.trouble) tally.trouble = '카메라가 영상을 안 줌';
+      paintReport();
+    }, REPORT_EVERY_MS);
+  }
+
+  // 카메라 화면에서 읽을 자리를 해독기에 넘길 크기로 옮겨 그린다(줄이거나 키울 때는 부드럽게)
+  function draw(video, pass) {
+    if (shot.width !== pass.out) shot.width = pass.out;
+    if (shot.height !== pass.out) shot.height = pass.out;
+    shotPen.imageSmoothingEnabled = pass.out !== pass.side;
+    shotPen.imageSmoothingQuality = 'high';
+    shotPen.drawImage(video, pass.x, pass.y, pass.side, pass.side, 0, 0, pass.out, pass.out);
+  }
+
+  // 화면의 밝기 범위를 잰다(가운데를 지나는 가로·세로 한 줄씩): 검은 화면만 오는지, 너무 어두운지 알아보는 데 쓴다
+  function measure(tally) {
+    try {
+      const mid = Math.floor(shot.width / 2);
+      const across = frameLevels(shotPen.getImageData(0, mid, shot.width, 1).data);
+      const down = frameLevels(shotPen.getImageData(mid, 0, 1, shot.height).data);
+      if (across && down) tally.levels = { low: Math.min(across.low, down.low), high: Math.max(across.high, down.high) };
+    } catch {
+      // 못 재도 읽기는 한다
     }
   }
 
@@ -269,6 +646,11 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
       say('이 브라우저에서는 카메라를 쓸 수 없어요. 사진에서 읽기를 써 주세요.');
       return;
     }
+    const tally = blank();
+    tally.started = true;
+    stats = tally;
+    reportHeld = 0;
+    renewals = 0;
     ui.camera = 'starting';
     paintCamera();
     say('카메라를 켜고 있어요.');
@@ -277,7 +659,7 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
       stopCamera();
       say(text);
     };
-    const ready = loadScanner();
+    const ready = loadTools();
     ready.catch(() => {}); // 아래에서 기다릴 때 다룬다
     let got;
     try {
@@ -309,49 +691,79 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
       return;
     }
     if (mine !== run) return;
-    try {
-      await ready;
-    } catch {
+    tally.w = video.videoWidth;
+    tally.h = video.videoHeight;
+    fit(video, tally);
+    const usable = await toolsReady(ready);
+    if (mine !== run) return;
+    if (!usable) {
       failed('QR 읽기 도구를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 눌러 주세요.');
       return;
     }
-    if (mine !== run) return;
+    if (!worker) tally.trouble = '앱 해독 도구를 못 받음'; // 기기의 해독기로만 읽는다
     ui.camera = 'on';
     say(AIM);
-    tune(got.getVideoTracks()[0]);
-    scanLoop(mine, video);
+    watch(mine, video, got.getVideoTracks()[0], tally);
+    scanLoop(mine, video, tally);
   }
 
-  async function scanLoop(mine, video) {
+  async function scanLoop(mine, video, tally) {
+    const alive = () => mine === run;
     let errors = 0;
     let lastReason = '';
-    while (mine === run) {
-      if (video.readyState >= 2 && video.videoWidth > 0) {
-        let text = null;
+    let turn = 0;
+    while (alive()) {
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      if (video.readyState >= 2 && w > 0 && h > 0) {
+        const at = turn;
+        let got = { texts: [], weak: false };
         try {
-          text = await decode(video, scanRegion(video.videoWidth, video.videoHeight));
+          // 그리기는 이 해독의 차례가 왔을 때 한다: 앞서 켰던 카메라의 해독이 이 카메라의 그림을 읽지 않게.
+          // 읽을 자리도 그때의 영상에 맞춰 잡는다: 차례를 기다리는 사이 영상 크기나 당김이 바뀌었을 수 있다(옛 크기로 잡으면 엉뚱한 곳을 읽는다).
+          got = await read(
+            () => {
+              const nowW = video.videoWidth;
+              const nowH = video.videoHeight;
+              if (video.readyState < 2 || !nowW || !nowH) return null;
+              if (nowW !== tally.w || nowH !== tally.h) {
+                tally.w = nowW;
+                tally.h = nowH;
+                fit(video, tally);
+              }
+              // 화면에 보이는 자리 안에서, 읽을 자리를 번갈아 가며 읽는다
+              const passes = scanPasses(nowW, nowH, previewScale(nowW, nowH, tally.zoom));
+              if (!passes.length) return null;
+              draw(video, passes[at % passes.length]);
+              if (at % 8 === 0) measure(tally);
+              return shot;
+            },
+            alive,
+            tally,
+          );
           errors = 0;
         } catch {
           errors += 1;
         }
-        if (mine !== run) return;
+        turn += 1;
+        if (!alive()) return;
+        tally.weak = got.weak;
         if (errors >= MAX_ERRORS) {
           stopCamera();
-          dropEngine();
+          dropWorker();
           say('이 브라우저에서는 카메라 화면의 QR을 읽지 못했어요. 사진에서 읽기를 써 주세요.');
           return;
         }
-        if (text !== null) {
-          const ticket = parseTicket(text);
-          if (ticket.ok) {
-            stopCamera();
-            accept(ticket);
-            return;
-          }
-          if (ticket.reason !== lastReason) {
-            lastReason = ticket.reason;
-            say(refusal(ticket.reason, '로또 6/45 용지의 QR을 비춰 주세요.'));
-          }
+        const tickets = got.texts.map(parseTicket);
+        const good = tickets.find((ticket) => ticket.ok);
+        if (good) {
+          stopCamera();
+          accept(good);
+          return;
+        }
+        if (tickets.length && tickets[0].reason !== lastReason) {
+          lastReason = tickets[0].reason;
+          say(refusal(lastReason, '로또 6/45 용지의 QR을 비춰 주세요.'));
         }
       }
       await sleep(SCAN_GAP_MS);
@@ -380,11 +792,7 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
 
   // 사진에서 QR 글을 찾는다 → { text } 또는 { problem: 안내 글 }. current(): 이 읽기가 아직 마지막 읽기인가.
   async function findInPhoto(file, current) {
-    try {
-      await loadScanner();
-    } catch {
-      return { problem: 'QR 읽기 도구를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 해 주세요.' };
-    }
+    if (!(await toolsReady())) return { problem: 'QR 읽기 도구를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 다시 해 주세요.' };
     if (!current()) return {}; // 그 사이 다른 읽기가 시작됐다: 사진을 열 것도 없다
     let picture;
     try {
@@ -394,19 +802,24 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     }
     // 사진을 알맞은 크기로 그려 해독기에 넘기는 곳. 읽을 때마다 새로 만든다: 겹쳐 시작된 읽기가 서로의 그림을 건드리지 않게.
     const sheet = document.createElement('canvas');
-    let trouble = false;
+    let trouble = false; // 해독기가 고장 났는가
+    let weak = false; // 믿을 만한 답을 못 받은 조각이 있는가
     try {
-      const pen = sheet.getContext('2d', { alpha: false });
+      const sheetPen = pen(sheet);
       for (const part of photoParts(picture.naturalWidth || picture.width, picture.naturalHeight || picture.height)) {
         if (!current()) break;
         sheet.width = part.outW;
         sheet.height = part.outH;
-        pen.fillStyle = '#fff'; // 비치는 그림은 흰 바탕 위에
-        pen.fillRect(0, 0, part.outW, part.outH);
-        pen.drawImage(picture, part.x, part.y, part.w, part.h, 0, 0, part.outW, part.outH);
+        sheetPen.fillStyle = '#fff'; // 비치는 그림은 흰 바탕 위에
+        sheetPen.fillRect(0, 0, part.outW, part.outH);
+        sheetPen.imageSmoothingEnabled = true; // 줄이거나 키울 때는 부드럽게
+        sheetPen.imageSmoothingQuality = 'high';
+        sheetPen.drawImage(picture, part.x, part.y, part.w, part.h, 0, 0, part.outW, part.outH);
         try {
-          const text = await decode(sheet);
-          if (text !== null) return { text };
+          const got = await read(() => sheet, current);
+          // 로또 용지로 읽히는 것이 있으면 그것을, 없으면 처음 읽힌 것을 준다(무엇이 읽혔는지 알려 주게)
+          if (got.texts.length) return { text: got.texts.find((text) => parseTicket(text).ok) ?? got.texts[0] };
+          weak ||= got.weak;
         } catch {
           trouble = true;
         }
@@ -418,15 +831,20 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
       sheet.width = 1; // 사진을 붙들고 있지 않게
       sheet.height = 1;
     }
-    if (!trouble) return { problem: '사진에서 QR을 찾지 못했어요. QR이 또렷하고 크게 나오게 다시 찍어 주세요.' };
-    if (current()) dropEngine();
-    return { problem: '이 브라우저에서는 사진의 QR을 읽지 못했어요. 한 번 더 해 보고, 그래도 안 되면 다른 브라우저로 열어 주세요.' };
+    if (trouble) {
+      if (current()) dropWorker();
+      return { problem: '이 브라우저에서는 사진의 QR을 읽지 못했어요. 한 번 더 해 보고, 그래도 안 되면 다른 브라우저로 열어 주세요.' };
+    }
+    // 믿고 쓸 해독기 없이 읽었다(앱 해독기는 못 쓰고, 기기의 해독기는 읽어 낸 적이 없다): 사진 탓만은 아닐 수 있다
+    if (weak) return { problem: '사진에서 QR을 찾지 못했어요. 이 브라우저에서는 QR이 잘 안 읽힐 수 있어서, 다시 해 봐도 안 되면 다른 브라우저로 열어 주세요.' };
+    return { problem: '사진에서 QR을 찾지 못했어요. QR이 또렷하고 크게 나오게 다시 찍어 주세요.' };
   }
 
   async function readPhoto(file) {
     stopCamera();
     const mine = ++photoRun;
     const current = () => mine === photoRun;
+    renewals = 0;
     clearResult();
     say('사진을 읽고 있어요.');
     reading += 1;
@@ -641,6 +1059,24 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     btn.setAttribute('aria-expanded', 'true');
   }
 
+  // 카메라 상태 줄을 복사한다. 복사를 막는 브라우저에서는 그 줄을 골라 둔다(길게 눌러 복사할 수 있게).
+  async function copyReport() {
+    const where = $('qr-report');
+    const msg = $('qr-help-msg');
+    try {
+      await navigator.clipboard.writeText(where.textContent);
+      msg.textContent = '복사했어요.';
+    } catch {
+      reportHeld = Date.now() + REPORT_HOLD_MS; // 길게 눌러 복사할 틈이 있게, 잠깐 이 줄을 고쳐 쓰지 않는다(고쳐 쓰면 고른 것이 풀린다)
+      const range = document.createRange();
+      range.selectNodeContents(where);
+      const picked = window.getSelection();
+      picked.removeAllRanges();
+      picked.addRange(range);
+      msg.textContent = '복사가 안 되는 브라우저예요. 위 줄을 길게 눌러 복사해 주세요.';
+    }
+  }
+
   root.addEventListener('click', (e) => {
     if (e.target.id === 'qr-file') {
       leave(); // 사진 고르는 창이 화면을 덮기 전에 카메라를 끈다
@@ -660,6 +1096,7 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
       paintResult(false);
       announce();
     } else if (act === 'qr-license') toggleLicense(btn);
+    else if (act === 'qr-copy') copyReport();
   });
   root.addEventListener('change', (e) => {
     if (e.target.id !== 'qr-file') return;
