@@ -119,9 +119,10 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     <div id="qr-out"></div>
     <section class="card" aria-labelledby="qr-lic-h">
       <details>
-        <summary id="qr-lic-h">QR 읽기에 쓴 오픈소스</summary>
+        <summary id="qr-lic-h">QR 읽기에 쓴 오픈소스와 상표</summary>
         <div class="explain">
           <p>QR 해독에는 QR Scanner 1.4.2(MIT 라이선스, Copyright © 2017 Nimiq, danimoh)를 고치지 않고 그대로 썼어요. 그 해독 엔진은 jsQR과 ZXing(둘 다 Apache License 2.0)을 바탕으로 해요.</p>
+          <p>'QR 코드'는 덴소웨이브의 등록상표예요. <span lang="en">QR Code is registered trademark of DENSO WAVE INCORPORATED.</span></p>
           <button class="btn" type="button" data-act="qr-license" aria-expanded="false" aria-controls="qr-license">라이선스 전문 보기</button>
           <p class="msg" id="qr-lic-msg" role="status"></p>
           <pre class="license" id="qr-license" tabindex="0" hidden></pre>
