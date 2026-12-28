@@ -36,6 +36,24 @@ export function singleDrawMatches(draw, officialCounts) {
   return total === 6 && draw.slice(2, 8).every((n) => officialCounts[n] === 1);
 }
 
+// 등수를 가리는 데 쓸 수 있는 기록인가: 서로 다른 당첨번호 6개와 그 밖의 보너스 번호 하나(모두 1~45),
+// 추첨일이 그 회차의 토요일에서 엿새 넘게 어긋나지 않음(받아 둔 기록을 검사할 때와 같은 기준)
+function usableDraw(draw) {
+  const seven = draw.slice(2, 9);
+  return seven.length === 7 && new Set(seven).size === 7 && seven.every((n) => Number.isInteger(n) && n >= 1 && n <= 45) && daysOffSchedule(draw) <= 6;
+}
+
+// 받아 둔 기록에 없는 한 회차를 받아 온다(QR 당첨 확인에서 쓴다).
+// 회차 목록에서 받은 번호가 그 회차만 물은 공식 통계와 같을 때만 돌려준다: 받아 둔 기록을 대조할 때와 같은 기준이다.
+// 통계로 대조하는 것은 당첨번호 6개다. 보너스 번호는 대조할 통계가 없어, 모양(1~45, 당첨번호와 겹치지 않음)만 본다.
+//   → 기록 [회차, 날짜, 번호 6개, 보너스] · 없는 회차이거나 쓸 수 없는 기록이거나 통계와 다르면(통계 반영이 늦을 때 포함) null · 못 받으면 오류
+export async function fetchVerifiedDraw(no, { fetchAround, fetchOfficialCounts, pause = async () => {} }) {
+  const draw = (await fetchAround(no)).find((d) => d[0] === no) ?? null;
+  if (!draw || !usableDraw(draw)) return null;
+  await pause();
+  return singleDrawMatches(draw, await fetchOfficialCounts(no, no)) ? draw : null;
+}
+
 // 추첨일이 토요일 주기(1회 2002-12-07부터 7일 간격)에서 며칠 어긋났나
 export function daysOffSchedule(draw) {
   const expected = Date.parse(`${drawDate(draw[0])}T00:00:00Z`);

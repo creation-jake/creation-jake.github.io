@@ -1,6 +1,6 @@
-// 로또 번호 추첨기 서비스 워커 (버전 05dd77bedfab)
-const CACHE = 'lotto-05dd77bedfab';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'lotto-core.js', 'sync-core.js', 'remote.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+// 로또 번호 추첨기 서비스 워커 (버전 dcdcacb8ea66)
+const CACHE = 'lotto-dcdcacb8ea66';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'lotto-core.js', 'sync-core.js', 'remote.js', 'qr-core.js', 'qr-view.js', 'qr-scanner.min.js', 'qr-scanner-worker.min.js', 'qr-scanner.LICENSE.txt', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

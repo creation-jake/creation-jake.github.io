@@ -35,13 +35,14 @@ import {
   RATE_NEED,
   RATE_CHECK,
 } from './lotto-core.js';
+import { createQrView } from './qr-view.js';
 
 const GAMES_KEY = 'lotto.games.v1'; // 마지막으로 뽑은 게임
 const MANUAL_KEY = 'lotto.manual.v1'; // 직접 넣은 회차
 const HISTORY_KEY = 'lotto.history.v1'; // 공개판: 동행복권에서 받아 이 기기에 둔 기록
 // 기록을 어디서 읽나. 기본은 함께 올린 draws.json, 공개판(index.html의 meta가 remote)은 동행복권에서 직접.
 const REMOTE = document.querySelector('meta[name="lotto:source"]')?.content === 'remote';
-const VIEWS = ['draw', 'stats', 'review'];
+const VIEWS = ['draw', 'stats', 'review', 'qr'];
 const SLOTS = ['A', 'B', 'C', 'D', 'E'];
 const WINDOW_SHORT = ['전체', '100회', '30회', '10회'];
 // 뽑아 두는 게임 묶음 다섯 가지
@@ -111,6 +112,22 @@ const statLists = () => statSources(state.analysis.windows);
 // 공개판: 받아 둔 공식 기록이 출현율 패턴에 모자란가(예전 판이 저장해 둔 110회). 더 받을 때까지 그 분석은 미룬다.
 // 아티팩트판은 기록을 1회부터 갖고 있어 늘 false다.
 const rateShort = () => historyShort(state.official.length, state.base?.upTo ?? 0);
+
+// QR 당첨 확인 화면(qr-view.js). 판정에는 공식 기록만 쓴다(직접 넣은 회차는 쓰지 않는다).
+// 공개판은 받아 둔 기록에 없는 회차를 동행복권에서 그때 받아 본다(회차 목록과 번호별 통계가 같은 번호를 가리킬 때만 쓴다).
+// 아티팩트판은 Claude 앱 안이라 카메라가 막혀 있어 사진으로만 읽는다(live).
+const qrView = createQrView({
+  root: $('view-qr'),
+  ball,
+  official: () => state.official,
+  fetchDraw: REMOTE
+    ? async (no) => {
+        const [remote, sync] = await Promise.all([import('./remote.js'), import('./sync-core.js')]);
+        return sync.fetchVerifiedDraw(no, remote);
+      }
+    : null,
+  live: REMOTE,
+});
 
 // ── 자료 읽기와 계산 ───────────────────────────────
 async function loadOfficial() {
@@ -668,6 +685,7 @@ function renderAll() {
   renderDraw();
   renderStats();
   renderReview();
+  qrView.update(); // 결과를 기다리던 용지가 있으면 새 기록으로 다시 견준다
 }
 
 // ── 버튼과 입력 ───────────────────────────────
@@ -753,16 +771,20 @@ function onSubmit(e) {
   refocus('#m1, [data-act="manual-remove"]');
 }
 
+let shownView = ''; // 지금 보이는 화면
 function route() {
   const name = location.hash.replace('#', '');
   // 보여 줄 기록이 아직 없을 때는 안내가 있는 추첨 화면만 보여 준다
   const view = state.blocked || !VIEWS.includes(name) ? 'draw' : name;
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
+  if (view !== 'qr') qrView.stop(); // QR 화면을 떠나면 카메라를 끈다
   for (const a of document.querySelectorAll('.tabs a')) {
     if (a.dataset.view === view) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  $('main').scrollTop = 0;
+  // 화면이 바뀔 때만 맨 위로 올린다: 같은 화면에서 기록만 새로 받았을 때는 보던 자리를 지킨다
+  if (view !== shownView) $('main').scrollTop = 0;
+  shownView = view;
 }
 
 // ── 시작 ───────────────────────────────
@@ -984,6 +1006,7 @@ $('main').addEventListener('input', onInput);
 // 그 사이 추첨 시각을 넘겼으면 안내와 상태 줄을 새로 그리고, 공개판은 새 회차가 올라왔는지 다시 확인한다.
 function onReturn() {
   if (document.hidden || state.blocked || !state.draws.length) return;
+  qrView.update(); // 읽어 둔 용지가 '추첨 전'이었는데 그 사이 추첨 시각이 지났을 수 있다
   const now = Date.now();
   const due = expectedLatestNo(now);
   const action = returnAction({

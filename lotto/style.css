@@ -1,5 +1,5 @@
 :root {
-  /* 배치: 가운데 한 줄(최대 640px)짜리 앱. 위에 제목과 반영 회차, 가운데 스크롤 영역, 아래 탭 3개.
+  /* 배치: 가운데 한 줄(최대 640px)짜리 앱. 위에 제목과 반영 회차, 가운데 스크롤 영역, 아래 탭 4개.
      색은 공(번호대별 5색)에만 쓰고, 화면 자체는 남색과 푸른 회색으로 절제한다. */
   --paper: #f3f5f8;
   --surface: #ffffff;
@@ -976,6 +976,140 @@ td .tag {
 
 .tallies b {
   font-weight: 700;
+}
+
+/* ── QR 당첨 확인 ─────────────────────────────── */
+/* 화면에는 안 보이지만 키보드와 화면 읽기 프로그램에는 남는 것(사진 고르기 입력 칸) */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
+}
+
+/* 사진 고르기: 보이는 단추는 label이고, 실제 입력 칸은 바로 앞에 가려져 있다 */
+.btn.file {
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+
+.visually-hidden:focus-visible + .btn {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 아주 좁은 화면: 단추 두 개를 한 줄에 두면 글이 꺾인다. 한 줄에 하나씩 둔다. */
+@media (max-width: 359px) {
+  #view-qr .actions .btn {
+    flex-basis: 100%;
+  }
+}
+
+/* 안내 줄은 비어 있을 때도 그려 둔다: 숨겼다가 글과 함께 나타나면 화면을 읽어 주는 프로그램이 읽지 않을 수 있다. 자리는 차지하지 않는다. */
+#qr-msg:empty {
+  display: block;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* 안내 줄·카메라 화면·단추 묶음: 카메라를 켤 때 이 묶음을 한 화면에 들어오게 맞춘다 */
+.scan-area {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 결과 칸은 읽은 뒤에만 생긴다: 자리만 차지하는 빈 틈이 없게 */
+#qr-out {
+  display: contents;
+}
+
+/* 카메라 화면: 정사각형으로 잘라 보여 주고, 읽는 자리를 네모 틀로 알려 준다 */
+.scan {
+  position: relative;
+  width: 100%;
+  max-width: 360px;
+  margin: 0 auto;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: #000;
+}
+
+@supports not (aspect-ratio: 1) {
+  .scan {
+    height: 300px;
+  }
+}
+
+.scan video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.scan-frame {
+  position: absolute;
+  inset: 19%;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  border-radius: 12px;
+  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+}
+
+.verdict {
+  font-size: 15px;
+}
+
+.verdict b {
+  font-weight: 700;
+}
+
+/* 알려진 용지와 모양이 다른 QR: 번호를 용지와 견줘 보라는 주의 */
+.caution {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-size: 13px;
+}
+
+/* 확인한 게임: 공 위에 등수와 맞은 개수 */
+.games.checked .src {
+  font-size: 13px;
+}
+
+/* 보너스 번호와 같은 번호(2등일 때): 색을 채우고 겹테두리. 옆 공에 닿지 않게 공 안쪽에 그린다. */
+.ball.bn {
+  box-shadow:
+    inset 0 0 0 2px var(--c),
+    inset 0 0 0 3.5px var(--surface);
+}
+
+.license {
+  max-height: 320px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 @media (prefers-reduced-motion: reduce) {
