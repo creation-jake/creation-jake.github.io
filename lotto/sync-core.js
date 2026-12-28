@@ -2,9 +2,10 @@
 // 공개판(핸드폰이 직접 받는 방식)은 기록 전체 대신 history = { base, draws }만 갖는다.
 //   draws : 최근 회차들(base.upTo + 1회부터 끊기지 않고 이어짐)
 //   base  : { upTo, counts } = 1~upTo회의 번호별 출현 횟수(공식 '번호별 통계'에서 받음)
-import { checkDraws, countNumbers, drawDate, expectedLatestNo } from './lotto-core.js';
+import { checkDraws, countNumbers, drawDate, expectedLatestNo, historyShort, PATTERN_WINDOW } from './lotto-core.js';
 
-export const KEEP = 110; // 지난 10회 되돌아보기 × 직전 100회 구간에 필요한 회차 수
+// 받아 두는 회차 수. 출현율 패턴(최근 52회 + 그 직전 100회 = 152회)과 지난 10회 되돌아보기(110회)에 필요한 만큼에 여유를 둔다.
+export const KEEP = 160;
 const MAX_KEPT = 2 * KEEP; // 이보다 많이 쌓이면 오래된 회차를 바탕 횟수에 합친다
 const WINDOW_SIZES = [100, 30, 10];
 const zeros = () => new Array(46).fill(0);
@@ -77,9 +78,9 @@ async function runLimited(tasks, limit) {
 //  - 받은 회차가 이어지는지, 번호·날짜가 올바른지
 //  - 전체(1~마지막 회차) = 바탕 횟수 + 받은 회차 (바탕과 받은 회차의 경계가 밀린 것도 여기서 잡힌다)
 //  - 최근 100·30·10회
-//  - 마지막 singles회는 한 회차씩(회차끼리 번호가 뒤바뀌면 합계로는 안 잡힌다)
+//  - 마지막 singles회는 한 회차씩(회차끼리 번호가 뒤바뀌면 합계로는 안 잡힌다). 기본은 패턴 분석이 회차별로 보는 최근 52회.
 //  - blocks가 참이면 그보다 앞선 회차는 10회씩 묶어서(다른 묶음끼리 뒤바뀐 것을 잡는다)
-export async function verifyHistory(history, { fetchOfficialCounts, pause = async () => {} }, { singles = 30, blocks = true } = {}) {
+export async function verifyHistory(history, { fetchOfficialCounts, pause = async () => {} }, { singles = PATTERN_WINDOW, blocks = true } = {}) {
   const { base, draws } = history;
   const first = base.upTo + 1;
   const problems = checkDraws(draws, first);
@@ -127,6 +128,12 @@ function coversAllNumbers(draws) {
   const seen = new Set();
   for (const d of draws.slice(0, Math.max(0, draws.length - 11))) for (let k = 2; k <= 7; k++) seen.add(d[k]);
   return seen.size === 45;
+}
+
+// 받아 둔 회차가 출현율 패턴에 모자란가(예전 판은 110회만 받아 두었다). 모자라면 loadMore로 한 번 새로 받는다.
+// 1회부터 다 갖고 있으면 더 받을 것이 없다.
+export function needsMore(history) {
+  return historyShort(history.draws.length, history.base.upTo);
 }
 
 // 처음 받기: 최근 keep회 남짓 + 그 앞 구간의 바탕 횟수.
@@ -199,6 +206,15 @@ export async function loadRecent({
     }
     return { history: without, pending: lastNoOf(draws) };
   }
+}
+
+// 받아 둔 기록(history)이 모자랄 때 처음 받기를 한 번 더 해서 채운다. 돌려주는 값은 loadRecent와 같다.
+// 새로 받은 것이 지금 것보다 오래된 회차에서 끝나면 쓰지 않고 오류를 낸다: 사이트가 잠깐 옛 목록이나 옛 통계를 줄 때
+// 받아 둔 회차(와 그 뒤에 직접 넣은 회차)를 잃지 않게.
+export async function loadMore({ history, ...site }) {
+  const fresh = await loadRecent(site);
+  if (lastNoOf(fresh.history.draws) < lastNoOf(history.draws)) throw new Error('새로 받은 기록이 지금 것보다 오래됐어요.');
+  return fresh;
 }
 
 // 이미 받은 기록 뒤에 새 회차를 붙인다.

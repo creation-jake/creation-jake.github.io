@@ -16,6 +16,10 @@ import {
   analyzePattern,
   reviewPattern,
   makePatternGames,
+  analyzeRatePattern,
+  makeRateGames,
+  ratePoolWays,
+  historyShort,
   makeSpreadGames,
   makeStatGames,
   statSources,
@@ -26,6 +30,10 @@ import {
   SPREAD_GAMES,
   PATTERN_GAMES,
   PATTERN_WINDOW,
+  RATE_GAMES,
+  RATE_WINDOW,
+  RATE_NEED,
+  RATE_CHECK,
 } from './lotto-core.js';
 
 const GAMES_KEY = 'lotto.games.v1'; // 마지막으로 뽑은 게임
@@ -36,8 +44,8 @@ const REMOTE = document.querySelector('meta[name="lotto:source"]')?.content === 
 const VIEWS = ['draw', 'stats', 'review'];
 const SLOTS = ['A', 'B', 'C', 'D', 'E'];
 const WINDOW_SHORT = ['전체', '100회', '30회', '10회'];
-// 뽑아 두는 게임 묶음 네 가지
-const MODE_NAME = { m: '고른 번호 1~2개 + 무작위', t: '통계 조합', w: 'AI 추천 조합', p: '패턴 분석' };
+// 뽑아 두는 게임 묶음 다섯 가지
+const MODE_NAME = { m: '고른 번호 1~2개 + 무작위', t: '통계 조합', w: 'AI 추천 조합', p: '패턴 분석', r: '출현율 패턴 분석' };
 
 const $ = (id) => document.getElementById(id);
 const hot = window.claude?.hot;
@@ -74,11 +82,12 @@ const state = {
   review: [],
   pattern: null, // 번호대 패턴 분석(최근 1년으로 다음 회차의 번호대별 개수 예상)
   patternReview: null, // 지난 회차들에 같은 방법을 써 본 결과
-  games: null, // { basis, m, t, w, p, at }
+  rate: null, // 출현율 패턴 분석(당첨 번호가 직전 100회에 몇 % 나온 번호였는지로 다음 회차를 예상). 기록이 모자라면 null(rateShort 참고)
+  games: null, // { basis, m, t, w, p, r, at }
   draft: ['', '', '', '', '', ''], // 직접 넣기 칸에 치던 값
   draftFor: null, // draft가 몇 회 번호인지(직접 넣기 칸이 가리키는 회차). 아직 모르면 null
   formError: '',
-  fresh: '', // 방금 다시 뽑은 묶음('m', 't', 'w', 'p'를 이어 쓴 글자): 그릴 때 한 번만 움직임을 준다
+  fresh: '', // 방금 다시 뽑은 묶음('m', 't', 'w', 'p', 'r'을 이어 쓴 글자): 그릴 때 한 번만 움직임을 준다
   blocked: false, // 보여 줄 기록이 아직 없음(받는 중이거나 읽지 못함): 추첨 화면의 안내만 보여 준다
 };
 
@@ -99,6 +108,9 @@ const lastNo = () => state.draws[state.draws.length - 1][0];
 const poolNumbers = () => [...state.analysis.pool.hot, ...state.analysis.pool.cold].map((x) => x.n);
 // 통계 조합에 쓰는 번호 목록 다섯 개: 구간 넷(많이 나온 5개 + 적게 나온 10개)과 넷을 모두 모은 것. [{ key, label, numbers }]
 const statLists = () => statSources(state.analysis.windows);
+// 공개판: 받아 둔 공식 기록이 출현율 패턴에 모자란가(예전 판이 저장해 둔 110회). 더 받을 때까지 그 분석은 미룬다.
+// 아티팩트판은 기록을 1회부터 갖고 있어 늘 false다.
+const rateShort = () => historyShort(state.official.length, state.base?.upTo ?? 0);
 
 // ── 자료 읽기와 계산 ───────────────────────────────
 async function loadOfficial() {
@@ -110,18 +122,22 @@ async function loadOfficial() {
   return draws;
 }
 
-// which: 다시 뽑을 묶음을 이어 쓴 글자('m' 고른 번호 1~2개 + 무작위, 't' 통계 조합, 'w' AI 추천 조합, 'p' 패턴 분석).
+// which: 다시 뽑을 묶음을 이어 쓴 글자('m' 고른 번호 1~2개 + 무작위, 't' 통계 조합, 'w' AI 추천 조합, 'p' 패턴 분석, 'r' 출현율 패턴 분석).
 // 비어 있는 묶음은 늘 새로 뽑는다. 저장해 둔 게임이 지금 마지막 회차 기준이면 나머지는 그대로 두고, 아니면 모두 새로 뽑는다.
 // (구성을 바꾸기 전에 저장한 방식 1·2 게임과 '고른 번호로만' 게임은 여기서 버려진다.)
 function drawGames(which, markFresh = true) {
   const pool = poolNumbers();
   const current = state.games && typeof state.games === 'object' && state.games.basis === lastNo();
   const old = current ? state.games : {};
-  const g = { basis: lastNo(), m: old.m ?? null, t: old.t ?? null, w: old.w ?? null, p: old.p ?? null };
+  const g = { basis: lastNo(), m: old.m ?? null, t: old.t ?? null, w: old.w ?? null, p: old.p ?? null, r: old.r ?? null };
   if (which.includes('m') || !g.m) g.m = makeGames(pool, 'mix', MIX_GAMES, randInt);
   if (which.includes('t') || !g.t) g.t = makeStatGames(statLists().map((x) => x.numbers), randInt);
   if (which.includes('w') || !g.w) g.w = makeSpreadGames(randInt);
   if (which.includes('p') || !g.p) g.p = makePatternGames(state.pattern.predicted, PATTERN_GAMES, randInt);
+  // 출현율 패턴은 기록이 모자라면 분석이 없다. 그때는 게임도 없다.
+  // (분석이 없는 동안 다른 묶음을 다시 뽑지 않으면 예전 r이 저장값에 남을 수 있다. 분석이 돌아오면 gamesToRedraw가 다시 맞춰 본다.)
+  if (!state.rate) g.r = null;
+  else if (which.includes('r') || !g.r) g.r = makeRateGames(state.rate.groups, state.rate.predicted, pool, RATE_GAMES, randInt);
   g.at = new Date().toISOString();
   state.games = g;
   store.set(GAMES_KEY, g);
@@ -139,6 +155,8 @@ function recompute() {
   state.review = reviewRecent(state.draws, 10, state.base);
   state.pattern = analyzePattern(state.draws);
   state.patternReview = reviewPattern(state.draws);
+  // 받아 둔 기록이 모자란 동안에는 출현율 패턴을 미룬다: 몇 회만 보고 낸 예상을 보여 줬다가 곧 바꾸지 않게
+  state.rate = rateShort() ? null : analyzeRatePattern(state.draws);
   // 직접 넣기 칸에 치던 값은 그 칸이 가리키던 회차(마지막 회차의 다음)의 번호다. 가리키는 회차가 달라지면 비운다.
   const target = lastNo() + 1;
   if (state.draftFor !== null && state.draftFor !== target) {
@@ -147,7 +165,7 @@ function recompute() {
   }
   state.draftFor = target;
   // 저장해 둔 게임 가운데 지금 기록과 맞지 않는 것만 다시 뽑는다
-  const redo = gamesToRedraw(state.games, lastNo(), poolNumbers(), state.pattern.predicted, statLists().map((x) => x.numbers));
+  const redo = gamesToRedraw(state.games, lastNo(), poolNumbers(), state.pattern.predicted, statLists().map((x) => x.numbers), state.rate);
   if (redo) drawGames(redo, false);
 }
 
@@ -303,17 +321,38 @@ function spreadHtml() {
     </section>`;
 }
 
+// ── 두 분석 칸(번호대 패턴, 출현율 패턴)이 함께 쓰는 글 ───────────────────────────────
+// 표의 '과거 기록' 칸: 지난 회차와 같은 개수였던 경우가 몇 번이고, 그다음 회차가 예상과 같았던 것이 몇 번인지
+const recordText = (band) =>
+  band.cases === 0 ? '같은 경우 없음' : `${band.cases}회 중 ${band.hits}회${band.cases < 5 ? '<small>자료 적음</small>' : ''}`;
+// 펼쳐 보는 설명의 칸별 집계. 고른 개수는 굵게, 기록에 한 번도 없었어도(0회) 적는다.
+const tallyItems = (bands) =>
+  bands
+    .map((band) => {
+      const seen = band.tally
+        .map((count, k) => (k === band.predicted ? `<b>${k}개 ${count}회</b>` : count ? `${k}개 ${count}회` : ''))
+        .filter(Boolean)
+        .join(' · ');
+      const text = band.cases ? seen : `같은 경우 없음 · <b>${band.predicted}개</b>로 예상`;
+      return `<li><span class="band">${band.label} · ${band.previous}개 나온 뒤</span><span>${text}</span></li>`;
+    })
+    .join('');
+// 아주 드문 구성이 0.0%로 보이지 않게 한다
+const oddsText = (odds) => (odds * 100 < 0.05 ? '0.1%보다 낮아요' : `${pct(odds)}예요`);
+// 받아 둔 기록이 1년(52회)보다 짧으면 본 만큼만 적는다
+const spanText = (p) => (p.len >= PATTERN_WINDOW ? '최근 1년' : `최근 ${p.len}회`);
+const rangeText = (p) => (p.from === p.to ? `${p.to}회` : `${p.from}~${p.to}회`);
+const lateHtml = (p) => `<p class="hint late">${p.nextNo}회는 이미 추첨이 끝났어요. 당첨번호가 들어오면 그다음 회차 예상으로 바뀌어요.</p>`;
+
 // 패턴 분석결과: 최근 1년의 번호대별 개수 흐름으로 다음 회차를 예상하고, 그 개수대로 5게임을 뽑는다.
 // late: 예상한 회차의 추첨은 끝났는데 그 결과가 아직 기록에 없을 때
 function patternHtml(late) {
   const p = state.pattern;
   const review = state.patternReview;
   const fresh = state.fresh.includes('p') ? ' fresh' : '';
-  // 받아 둔 기록이 1년(52회)보다 짧으면 본 만큼만 적는다
-  const span = p.len >= PATTERN_WINDOW ? '최근 1년' : `최근 ${p.len}회`;
-  const range = p.from === p.to ? `${p.to}회` : `${p.from}~${p.to}회`;
-  const record = (band) =>
-    band.cases === 0 ? '같은 경우 없음' : `${band.cases}회 중 ${band.hits}회${band.cases < 5 ? '<small>자료 적음</small>' : ''}`;
+  const span = spanText(p);
+  const range = rangeText(p);
+  const record = recordText;
   const rows = p.bands
     .map(
       (band) => `
@@ -331,17 +370,7 @@ function patternHtml(late) {
       .filter((numbers) => numbers.length)
       .map((numbers) => `<span class="grp">${numbers.map((n) => ball(n)).join('')}</span>`)
       .join('');
-  const tallies = p.bands
-    .map((band) => {
-      // 고른 개수는 기록에 한 번도 없었어도(0회) 적는다
-      const seen = band.tally
-        .map((count, k) => (k === band.predicted ? `<b>${k}개 ${count}회</b>` : count ? `${k}개 ${count}회` : ''))
-        .filter(Boolean)
-        .join(' · ');
-      const text = band.cases ? seen : `같은 경우 없음 · <b>${band.predicted}개</b>로 예상`;
-      return `<li><span class="band">${band.label} · ${band.previous}개 나온 뒤</span><span>${text}</span></li>`;
-    })
-    .join('');
+  const tallies = tallyItems(p.bands);
   const checked = review.n
     ? `<p>지난 ${review.n}회(${review.from}~${review.to}회)마다 그 직전 기록만으로 같은 방법을 써 보니, 번호대 다섯 칸이 모두 맞은 회차는 ${review.exact}번이고 한 회차에 평균 ${review.average.toFixed(1)}칸이 맞았어요. 번호 6개가 아니라 번호대별 개수만 비교한 결과예요.</p>`
     : '';
@@ -350,11 +379,8 @@ function patternHtml(late) {
   const reading = eg.cases
     ? `과거 기록 읽는 법: ${span} 동안 ${eg.label}번이 ${p.to}회처럼 ${eg.previous}개 나온 회차가 그 전까지 ${eg.cases}회 있었고, 그 바로 다음 회차에 예상과 같은 ${eg.predicted}개가 나온 것이 ${eg.hits}회예요.`
     : `${span} 동안 ${p.to}회와 같은 개수가 나온 번호대가 없어서, 번호가 고르게 뽑힐 때 흔한 개수로 골랐어요.`;
-  const lateNote = late
-    ? `<p class="hint late">${p.nextNo}회는 이미 추첨이 끝났어요. 당첨번호가 들어오면 그다음 회차 예상으로 바뀌어요.</p>`
-    : '';
-  // 아주 드문 구성이 0.0%로 보이지 않게 한다
-  const oddsIs = p.odds * 100 < 0.05 ? '0.1%보다 낮아요' : `${pct(p.odds)}예요`;
+  const lateNote = late ? lateHtml(p) : '';
+  const oddsIs = oddsText(p.odds);
   return `
     <section class="card pattern" aria-labelledby="gp-h">
       <div class="pattern-head">
@@ -396,6 +422,112 @@ function patternHtml(late) {
     </section>`;
 }
 
+// 출현율 패턴 분석결과: 당첨 번호가 '직전 100회에 몇 % 나온 번호'였는지의 흐름으로 다음 회차의 출현율 구간별 개수를 예상하고,
+// 그 개수대로 5게임을 뽑는다(계산은 analyzeRatePattern·makeRateGames). late는 patternHtml과 같다.
+function rateHtml(late) {
+  const p = state.rate;
+  const c = RATE_CHECK;
+  const pool = poolNumbers();
+  const fresh = state.fresh.includes('r') ? ' fresh' : '';
+  const span = spanText(p);
+  // 고른 10개를 게임마다 1~2개 넣을 수 있는 구성인지(거의 늘 그렇다). 아니면 고른 번호는 따지지 않는다.
+  const usePool = ratePoolWays(p.groups, p.predicted, pool) >= RATE_GAMES;
+  const cell = (n, rate, extra = '') => `<span class="cell">${ball(n, extra)}<small>${rate}%</small></span>`;
+  const rows = p.bands
+    .map(
+      (band) => `
+        <tr>
+          <th scope="row">${band.label}<small>번호 ${band.size}개</small></th>
+          <td>${band.previous}개</td>
+          <td class="pick">${band.predicted}개</td>
+          <td>${recordText(band)}</td>
+        </tr>`,
+    )
+    .join('');
+  // 표의 '과거 기록'을 읽는 법은 같았던 경우가 가장 많은 구간을 예로 든다
+  const eg = p.bands.reduce((most, band) => (band.cases > most.cases ? band : most), p.bands[0]);
+  const reading = eg.cases
+    ? `과거 기록 읽는 법: ${span} 동안 출현율 ${eg.label} 번호가 ${p.to}회처럼 ${eg.previous}개 나온 회차는 그 전에 ${eg.cases}번 있었어요. 그 바로 다음 회차에 이번 예상과 같은 ${eg.predicted}개가 나온 것은 ${eg.hits}번이에요.`
+    : `견줄 회차가 아직 없어서, 지금 구간마다 든 번호 수만으로 가장 흔한 개수를 골랐어요.`;
+  const games = state.games.r
+    .map(
+      (g, i) =>
+        `<li><span class="slot">${SLOTS[i]}</span><span class="row">${g.map((n) => cell(n, p.counts[n], usePool && !pool.includes(n) ? 'out' : '')).join('')}</span></li>`,
+    )
+    .join('');
+  const gamesHint = usePool
+    ? '공 아래 숫자는 그 번호의 출현율이에요. 색이 찬 공은 첫 화면에서 고른 10개에 든 번호이고, 게임마다 1~2개가 들어가게 뽑았어요.'
+    : `공 아래 숫자는 그 번호의 출현율이에요. 이번 구성으로는 고른 10개를 게임마다 1~2개씩 넣어 서로 다른 ${RATE_GAMES}게임을 만들 수 없어서, 고른 번호는 따지지 않았어요.`;
+  const same = p.predicted.join() === p.common.join();
+  const versus = same
+    ? `이번 예상(${p.predicted.join('·')})은 지금 구간마다 든 번호 수만 놓고 봐도 가장 흔한 구성이에요. 그래도 그대로 나올 확률은 ${oddsText(p.odds)}.`
+    : `번호가 고르게 뽑힌다고 보면 이번 예상(${p.predicted.join('·')})이 그대로 나올 확률은 ${oddsText(p.odds)}. 지금 구간마다 든 번호 수만 놓고 본 가장 흔한 구성(${p.common.join('·')})도 ${pct(p.bestOdds)}라서, 다섯 구간이 모두 맞는 일은 드물어요.`;
+  const picking = usePool
+    ? '구간별 개수가 예상과 같고 고른 번호가 1~2개 든 모든 조합 가운데서'
+    : '구간별 개수가 예상과 같은 모든 조합 가운데서';
+  const share = (x) => `${((x / c.n) * 100).toFixed(1)}%`;
+  const groupItems = p.bands
+    .map(
+      (band, b) =>
+        `<li><span class="band">${band.label} · ${band.size}개</span><span>${p.groups[b].length ? p.groups[b].join(', ') : '지금은 없어요'}</span></li>`,
+    )
+    .join('');
+  return `
+    <section class="card pattern" aria-labelledby="gr-h">
+      <div class="pattern-head">
+        <h2 id="gr-h">출현율 패턴 분석결과<span class="range">${RATE_GAMES}게임</span></h2>
+      </div>
+      <p class="hint">출현율은 그 번호가 직전 ${RATE_WINDOW}회에 나온 비율이에요. ${span}(${rangeText(p)}) 동안 당첨 번호가 어떤 출현율의 번호였는지를 세어 ${p.nextNo}회를 예상했어요. 재미로 보는 예상이에요. 출현율은 다음 회차에 나올 확률이 아니고, 높든 낮든 당첨 확률은 그대로예요.</p>
+      ${late ? lateHtml(p) : ''}
+      <div class="group">
+        <h3>${p.to}회 당첨 번호의 추첨 전 출현율</h3>
+        <ul class="balls win">${p.latest.map((x) => `<li>${ball(x.n)}<small>${x.rate}%</small></li>`).join('')}</ul>
+      </div>
+      <table class="bands">
+        <thead>
+          <tr><th scope="col">출현율</th><th scope="col">${p.to}회</th><th scope="col">${p.nextNo}회 예상</th><th scope="col">과거 기록</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <p class="hint">출현율 아래 작은 글은 지금 그 구간에 든 번호 수예요. ${reading}</p>
+      <div class="sheet">
+        <div class="card-head">
+          <h3>예상한 개수대로 뽑은 ${RATE_GAMES}게임</h3>
+          <p class="hint">${gamesHint}</p>
+        </div>
+        <ol class="games rated${fresh}">
+          ${games}
+        </ol>
+      </div>${actionsHtml('r')}
+      <p class="hint">${c.from}~${c.to}회 ${c.n.toLocaleString('ko-KR')}회에 같은 방법을 써 보니, 회차마다 번호 수만으로 가장 흔한 구성을 고른 것보다 덜 맞았어요(다섯 구간이 모두 맞은 회차 ${c.exact}번 대 ${c.commonExact}번).</p>
+      <details>
+        <summary>어떻게 분석했고, 얼마나 맞았나요?</summary>
+        <div class="explain">
+          <p>번호마다 추첨 직전 ${RATE_WINDOW}회에 몇 번 나왔는지를 세요. ${RATE_WINDOW}회 중 14번 나왔으면 14%예요. 모든 번호가 똑같이 나왔다면 13.3%씩이에요. 지금은 번호가 이렇게 나뉘어 있어요.</p>
+          <ul class="tallies">${groupItems}</ul>
+          <p>구간마다 ${span} 동안 ${p.to}회와 같은 개수가 나온 바로 다음 회차에 몇 개가 나왔는지 셌어요. 굵은 글씨가 이번에 고른 개수예요.</p>
+          <ul class="tallies">${tallyItems(p.bands)}</ul>
+          <p>구간에 든 번호 수는 회차마다 달라요. 번호가 많은 구간에서는 원래 더 많이 나오기 때문에, 먼저 지금 번호 수로 따져 잘 나오는 구성을 잡고, 지난 기록에서 그 기대보다 더 자주 나온 개수 쪽으로 옮겨요. 견줄 기록이 적을수록 덜 옮겨요. 다섯 구간의 합은 6개로 맞춰요.</p>
+          <p>${versus}</p>
+          <p>${c.from}~${c.to}회 ${c.n.toLocaleString('ko-KR')}회에 같은 방법을 써 봤어요(회차마다 그 직전 기록만 썼어요). 다섯 구간이 모두 맞은 회차는 ${c.exact}번(${share(c.exact)})이고, 한 회차에 다섯 구간 중 평균 ${(c.matched / c.n).toFixed(1)}개가 맞았어요. 번호 수만으로 가장 흔한 구성을 골랐다면 ${c.commonExact}번(${share(c.commonExact)}), 평균 ${(c.commonMatched / c.n).toFixed(1)}개예요. 이 검증에서는 번호 수만으로 고른 쪽이 더 많이 맞았어요. 번호 6개가 아니라 구간별 개수만 견준 결과예요.</p>
+          <p>${RATE_WINDOW + 1}~${c.to}회에서 번호 하나가 그 회차에 당첨된 비율은 출현율 구간에 따라 ${Math.min(...c.shares).toFixed(1)}~${Math.max(...c.shares).toFixed(1)}%로 큰 차이가 없었어요(${p.bands.map((band, b) => `${band.label} ${c.shares[b].toFixed(1)}%`).join(', ')}). 많이 나온 번호든 적게 나온 번호든 다음 회차에 나올 가능성은 같아요.</p>
+          <p>${picking} 무작위로 ${RATE_GAMES}게임을 뽑아요. '번호 다시 뽑기'를 누르면 같은 조건으로 새로 뽑아요.</p>
+        </div>
+      </details>
+    </section>`;
+}
+
+// 공개판에서 받아 둔 기록이 모자란 동안 출현율 패턴 자리에 두는 안내(더 받으면 분석으로 바뀐다)
+function rateWaitHtml() {
+  return `
+    <section class="card pattern" aria-labelledby="gr-h">
+      <div class="pattern-head">
+        <h2 id="gr-h">출현율 패턴 분석결과<span class="range">${RATE_GAMES}게임</span></h2>
+      </div>
+      <p class="hint">이 분석에는 최근 ${RATE_NEED}회 기록이 필요해요. 이 기기에 받아 둔 기록은 ${state.official.length}회라서, 동행복권에서 더 받으면 여기에 나와요. 인터넷에 연결돼 있으면 자동으로 받아 와요. 잠시 뒤에도 그대로면 앱을 다시 열어 주세요.</p>
+    </section>`;
+}
+
 function renderDraw() {
   const latest = lastNo();
   drawnFor = expectedLatestNo(Date.now());
@@ -404,12 +536,13 @@ function renderDraw() {
     stale ? noticeHtml(latest + 1) : '',
     state.manual.length ? manualHtml() : '',
     poolHtml(),
-    '<button class="btn primary" type="button" data-act="redraw" data-kind="mtwp">모두 다시 뽑기</button>',
+    '<button class="btn primary" type="button" data-act="redraw" data-kind="mtwpr">모두 다시 뽑기</button>',
     '<p class="msg" id="msg-all" aria-live="polite"></p>',
     mixHtml(),
     statHtml(),
     spreadHtml(),
     patternHtml(stale),
+    state.rate ? rateHtml(stale) : rateShort() ? rateWaitHtml() : '',
     '<p class="foot">재미로 보는 번호예요. 어떤 6개 조합이든 1등 확률은 8,145,060분의 1로 같아요.</p>',
     '<p class="foot">당첨번호 출처: 동행복권</p>',
   ].join('');
@@ -524,8 +657,10 @@ function renderStatus() {
   const last = state.draws[state.draws.length - 1];
   const next = Math.max(last[0], expectedLatestNo(Date.now())) + 1;
   const manual = state.manual.length ? ', 직접 넣은 회차 포함' : '';
-  const note = state.syncNote ? ` · ${state.syncNote}` : '';
-  $('status').textContent = `${last[0]}회(${fmtDate(last[1])})까지 반영${manual} · 다음 추첨 ${next}회 ${fmtDate(drawDate(next))}(토)${note}`;
+  // 덩어리(span)마다 줄이 끊기지 않게 한다: 좁은 화면에서 '1월'과 '2일' 사이가 갈리지 않게
+  const parts = [`${last[0]}회(${fmtDate(last[1])})까지 반영${manual}`, `다음 추첨 ${next}회 ${fmtDate(drawDate(next))}(토)`];
+  if (state.syncNote) parts.push(state.syncNote);
+  $('status').innerHTML = parts.map((part) => `<span>${escapeHtml(part)}</span>`).join(' · ');
 }
 
 function renderAll() {
@@ -711,22 +846,29 @@ async function startRemote(mine, quiet = false) {
       fetchOfficialCounts: remote.fetchOfficialCounts,
       pause: remote.pause,
     };
-    // 처음부터 받는다. 실패하면 오류를 던진다.
-    const loadFresh = async (showProgress) => {
+    // 처음 받기(받아 둔 기록이 없을 때). 실패하면 오류를 던진다.
+    const loadFresh = async () => {
       const { history, pending } = await sync.loadRecent({
         nowMs: Date.now(),
         ...site,
         onProgress: (got, want) => {
-          if (showProgress && mine === startCount) showLoading(got, want);
+          if (mine === startCount) showLoading(got, want);
         },
       });
       if (mine !== startCount) return;
       adopt(history, pending);
     };
+    // 받아 둔 기록이 있을 때 통째로 다시 받기. 새로 받은 것이 지금 것보다 오래된 회차에서 끝나면 쓰지 않고 오류를 던진다
+    // (loadMore: 받아 둔 회차와 그 뒤에 직접 넣은 회차를 잃지 않게). stay: 보던 자리를 지킨다.
+    const reload = async (stay) => {
+      const more = await sync.loadMore({ history: { base: state.base, draws: state.official }, nowMs: Date.now(), ...site });
+      if (mine !== startCount) return;
+      adopt(more.history, more.pending, stay);
+    };
 
     if (!hasSaved) {
       showLoading(0, sync.KEEP);
-      await loadFresh(true);
+      await loadFresh();
       return;
     }
     const out = await sync.syncNewer({ history: { base: saved.base, draws: saved.draws }, nowMs: Date.now(), ...site });
@@ -734,21 +876,31 @@ async function startRemote(mine, quiet = false) {
     if (out.result === 'UPDATED') {
       adopt(out.history, out.pending);
     } else if (out.result === 'RELOAD' || (out.result === 'PENDING' && out.reason && overdue(out.expected))) {
-      // 너무 오래 안 열었거나 며칠째 공식 통계와 안 맞으면, 처음부터 다시 받아 본다
-      await loadFresh(false);
+      // 너무 오래 안 열었거나 며칠째 공식 통계와 안 맞으면, 통째로 다시 받아 본다
+      await reload(false);
     } else if (out.result === 'PENDING') {
       // 이 값은 '결과가 아직 안 들어왔어요' 칸의 안내 글에만 쓰인다. 그 글이 달라지고 그 칸이 보일 때만
-      // 새로 그린다(번호를 치고 있을 때 칸이 바뀌어 커서를 잃지 않게).
+      // 새로 그린다(번호를 치고 있었다면 그 칸에 그대로 있게).
       const pending = out.reason ? out.expected : null;
       if (pending !== state.pending) {
         state.pending = pending;
-        if (expectedLatestNo(Date.now()) > lastNo()) renderDraw();
+        if (expectedLatestNo(Date.now()) > lastNo()) keepPlace(renderDraw);
       }
     }
-    if (mine === startCount && state.syncNote) {
+    if (mine !== startCount) return;
+    if (state.syncNote) {
       // 지난번에 확인하지 못했다고 적어 둔 말을 지운다
       state.syncNote = '';
       renderStatus();
+    }
+    // 예전 판이 받아 둔 기록(110회)은 출현율 패턴에 모자란다. 새 회차 확인과는 따로, 한 번 더 받아 채운다.
+    // 못 받으면 지금 기록을 그대로 쓰고(위에서 받은 새 회차 포함) 다음에 열거나 다시 볼 때 또 받아 본다.
+    if (sync.needsMore({ base: state.base, draws: state.official })) {
+      try {
+        await reload(true);
+      } catch {
+        // 그동안 출현율 패턴 자리에는 기록을 더 받아야 한다는 안내가 나온다
+      }
     }
   } catch (err) {
     if (mine !== startCount) return;
@@ -761,11 +913,31 @@ async function startRemote(mine, quiet = false) {
 
 // 새로 받은 공식 기록을 쓴다. 직접 넣기 칸에 치던 값은, 그 칸이 가리키는 회차(직접 넣은 것까지 합친
 // 마지막 회차의 다음)가 바뀌었을 때만 비워진다(recompute).
-function adopt(history, pending) {
+// stay: 보던 자리를 지킨다(옛 회차만 더 받았을 때). 맨 위로 올리지 않고, 치던 칸과 펼쳐 둔 설명을 그대로 둔다.
+function adopt(history, pending, stay = false) {
   useHistory(history);
   state.pending = pending;
   state.blocked = false;
-  if (refresh()) route();
+  if (stay) keepPlace(refresh);
+  else if (refresh()) route();
+}
+
+// 화면을 새로 그려도(render) 번호를 치던 칸과 커서, 펼쳐 둔 설명이 그대로 있게 한다.
+// render가 false를 주면(새로 그리지 못해 안내 화면으로 바뀜) 되돌릴 것이 없다.
+function keepPlace(render) {
+  const active = document.activeElement;
+  const typing = /^m[1-6]$/.test(active?.id || '') ? { id: active.id, at: active.selectionStart } : null;
+  // 펼쳐 둔 설명은 그것이 든 칸의 제목(aria-labelledby)으로 기억한다(칸마다 하나씩이다)
+  const opened = [...document.querySelectorAll('details[open]')].map((d) => d.closest('section')?.getAttribute('aria-labelledby')).filter(Boolean);
+  if (render() === false) return;
+  for (const key of opened) {
+    const details = document.querySelector(`section[aria-labelledby="${key}"] details`);
+    if (details) details.open = true;
+  }
+  const field = typing && $(typing.id);
+  if (!field) return;
+  field.focus({ preventScroll: true });
+  if (typing.at !== null) field.setSelectionRange(typing.at, typing.at);
 }
 
 // 공개판: 화면은 그대로 두고 새 회차가 올라왔는지만 다시 확인한다(화면을 다시 볼 때).
@@ -820,6 +992,7 @@ function onReturn() {
     drawnFor,
     latestOfficial: state.official[state.official.length - 1][0],
     sinceStartMs: now - startedAt,
+    short: rateShort(),
   });
   if (!action) return;
   if (due !== drawnFor) {

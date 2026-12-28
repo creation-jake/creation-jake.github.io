@@ -153,6 +153,11 @@ ol {
   font-size: 13px;
 }
 
+/* 덩어리 안에서는 줄이 끊기지 않는다(날짜가 '1월'과 '2일'로 갈리지 않게). 아주 좁아 넘칠 때만 끊긴다. */
+.status span {
+  display: inline-block;
+}
+
 main {
   flex: 1;
   min-height: 0;
@@ -890,6 +895,56 @@ td .tag {
 
   .games.banded .row {
     gap: 6px;
+  }
+}
+
+/* ── 출현율 패턴 분석결과 ───────────────────────────────
+   표 첫 칸: 출현율 구간 아래에 지금 그 구간에 든 번호 수 */
+.bands th small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* 당첨 번호 6개와 그 추첨 전 출현율 */
+.balls.win {
+  --cols: 6;
+}
+
+/* 게임의 공 아래에 그 번호의 출현율 */
+.cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.cell small {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.games.rated {
+  gap: 10px;
+}
+
+/* A~E 글자를 공 높이에 맞춘다(아래 출현율 글자는 빼고) */
+.games.rated li {
+  align-items: flex-start;
+}
+
+.games.rated .slot {
+  height: 34px;
+  display: grid;
+  place-items: center;
+}
+
+@media (max-width: 339px) {
+  .games.rated .slot {
+    height: 32px;
   }
 }
 
