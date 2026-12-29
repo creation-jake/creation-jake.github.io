@@ -106,6 +106,16 @@ export function judgeTicket(ticket, draw) {
 }
 
 // 회차가 이어진 기록(오름차순)에서 no회를 찾는다. 없으면 null.
+// 공개판이 판정에 바로 쓰는 받아 둔 기록: 가장 새 limit회(기본 52회)만.
+// 공개판이 받아 둔 기록 가운데 '한 회차씩' 공식 통계와 대조한 것은 처음 받을 때의 가장 새 52회와 그 뒤에 붙인 새 회차뿐이다
+// (sync-core.js의 verifyHistory·syncNewer). 그보다 앞선 회차는 10회·50회씩 묶어서만 대조해서, 같은 묶음 안에서 회차끼리
+// 번호가 뒤바뀐 것은 잡지 못한다. 그래서 판정에는 쓰지 않고, 그런 회차의 용지는 읽을 때 그 회차만 따로 받아 한 회차씩 대조한다.
+// (1년이 지난 회차는 당첨금 지급 기한도 지났다.)
+export const JUDGE_RECENT = 52;
+export function judgeRecords(official, limit = JUDGE_RECENT) {
+  return official.length > limit ? official.slice(-limit) : official;
+}
+
 export function findDraw(official, no) {
   if (!official.length) return null;
   const draw = official[no - official[0][0]];

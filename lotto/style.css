@@ -865,6 +865,86 @@ td .tag {
   font-weight: 700;
 }
 
+/* 번호대 패턴 표: 최근 10회의 개수를 옛 회차부터 한 줄로 적는다(맨 오른쪽 굵은 숫자가 가장 새 회차).
+   좁은 화면에서도 가로로 넘치지 않게 머리글과 '살펴본 기록' 칸은 줄을 바꿀 수 있게 둔다. */
+.bands.flowed th,
+.bands.flowed td {
+  vertical-align: top;
+}
+
+.bands.flowed thead th {
+  vertical-align: bottom;
+  white-space: normal;
+  word-break: keep-all;
+}
+
+.bands.flowed .seen {
+  white-space: normal;
+  word-break: keep-all;
+}
+
+.flow {
+  display: inline-flex;
+  gap: 4px;
+  color: var(--muted);
+  line-height: 20px;
+}
+
+.flow span,
+.flow b {
+  min-width: 1ch;
+  text-align: center;
+}
+
+.flow b {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+/* 10회면 다섯 개씩 끊어 읽기 쉽게 사이를 조금 더 띄운다 */
+.flow.halves > :nth-child(5) {
+  margin-right: 5px;
+}
+
+.bands.flowed th:nth-child(2),
+.bands.flowed td:nth-child(2) {
+  text-align: center;
+}
+
+/* 표를 읽는 법: 칸 이름을 앞에 굵게 */
+.reading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.reading b {
+  margin-right: 4px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* 받아 둔 기록이 짧을 때의 안내 */
+.pattern .more {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
+@media (max-width: 359px) {
+  .flow {
+    gap: 2px;
+  }
+
+  .flow.halves > :nth-child(5) {
+    margin-right: 3px;
+  }
+}
+
 /* 패턴 게임: 번호대가 바뀌는 자리에 가는 세로선 */
 .grp {
   display: flex;
@@ -978,6 +1058,29 @@ td .tag {
 
 .tallies b {
   font-weight: 700;
+}
+
+/* 번호대마다 거친 구간들: 한 줄에 한 구간(회차 수 · 집계 · 차이) */
+.tallies.paths {
+  gap: 10px;
+}
+
+.tallies .step {
+  padding-left: 3.4em;
+  text-indent: -3.4em;
+}
+
+.tallies .step .span {
+  display: inline-block;
+  width: 3.4em;
+  color: var(--muted);
+  text-indent: 0;
+}
+
+.tallies .step small {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 /* ── QR 당첨 확인 ─────────────────────────────── */

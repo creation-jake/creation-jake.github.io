@@ -1,5 +1,5 @@
-// 로또 번호 추첨기 서비스 워커 (버전 05f282ec33d6)
-const CACHE = 'lotto-05f282ec33d6';
+// 로또 번호 추첨기 서비스 워커 (버전 0c2a81c456cd)
+const CACHE = 'lotto-0c2a81c456cd';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'lotto-core.js', 'sync-core.js', 'remote.js', 'qr-core.js', 'qr-view.js', 'qr-scanner.min.js', 'qr-scanner-worker.min.js', 'qr-scanner.LICENSE.txt', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {

@@ -30,10 +30,14 @@ export async function fetchOfficialCounts(from, to) {
   const rows = j?.data?.result || [];
   if (rows.length !== 45) throw new Error('동행복권 통계의 모양이 달라졌어요.');
   const counts = new Array(46).fill(0);
+  const seen = new Set();
   for (const r of rows) {
     const n = Number(r.wnNo);
     const c = Number(r.cnt);
     if (!Number.isInteger(n) || n < 1 || n > 45 || !Number.isInteger(c) || c < 0) throw new Error('동행복권 통계의 값이 이상해요.');
+    // 45줄에 같은 번호가 두 번 있으면 다른 번호 하나가 빠진 것이다
+    if (seen.has(n)) throw new Error('동행복권 통계에 같은 번호가 두 번 있어요.');
+    seen.add(n);
     counts[n] = c;
   }
   return counts;
@@ -41,3 +45,5 @@ export async function fetchOfficialCounts(from, to) {
 
 // 사이트에 부담을 주지 않게 요청 사이를 조금 띄운다
 export const pause = () => new Promise((r) => setTimeout(r, 80));
+// 더 오래된 회차를 채울 때(급하지 않은 일)는 더 넉넉히 띄운다
+export const slowPause = () => new Promise((r) => setTimeout(r, 400));

@@ -366,7 +366,9 @@ export function gamesValid(games, poolNumbers, mode, count) {
 }
 
 // ── 번호대 패턴 분석 ───────────────────────────────
-// 최근 1년(52회) 동안 번호대별 개수가 어떻게 이어졌는지 세어, 다음 회차의 번호대별 개수를 예상한다.
+// 번호대마다 최근 10회에 0개·1개·2개…가 나온 회차 수를 세어, 가장 잦은 개수가 둘째보다 뚜렷이 많은지 본다.
+// 뚜렷하지 않으면 50회, 100회, 300회, 500회로 넓힌다. 그렇게 정한 집계로 다음 회차의 번호대별 개수를 예상한다.
+// (2026-12-29까지는 '직전 회차와 같은 개수가 나온 다음 회차'만 최근 52회에서 셌다. 직전 한 회차에 매이지 않게 바꿨다.)
 // 번호대는 공 색을 정하는 구간과 같다(1~10 노랑, 11~20 파랑, 21~30 빨강, 31~40 회색, 41~45 초록).
 export const BANDS = [
   { label: '1~10', from: 1, to: 10 },
@@ -375,10 +377,50 @@ export const BANDS = [
   { label: '31~40', from: 31, to: 40 },
   { label: '41~45', from: 41, to: 45 },
 ].map((b) => ({ ...b, size: b.to - b.from + 1 }));
-export const PATTERN_WINDOW = 52; // 최근 1년
+export const PATTERN_WINDOW = 52; // 최근 1년: 되짚어 보는 회차 수(출현율 패턴은 이만큼의 회차로 분석한다)
 export const PATTERN_GAMES = 5;
+export const PATTERN_SPANS = [10, 50, 100, 300, 500]; // 살펴보는 회차 수(짧은 것부터)
+const DEEPEST = PATTERN_SPANS[PATTERN_SPANS.length - 1];
+// '차이가 뚜렷하다'고 보는 기준: 가장 잦은 개수가 둘째로 잦은 개수보다 이만큼 이상 많을 때.
+// 이 추첨기가 정한 값이고 통계 검정이 아니다. 회차 수가 늘면 기준도 는다(10회 5, 50회 11, 100회 15, 300회 26, 500회 34).
+export function patternGap(span) {
+  return Math.ceil(1.5 * Math.sqrt(span));
+}
+// 공개판(최근 회차만 받아 두는 판)이 패턴 분석용으로 받아 두는 회차 수: 가장 넓은 구간 500회 + 되짚어 보는 52회 + 여유
+export const PATTERN_DEEP = 560;
+// 받아 둔 공식 기록(officialCount회분)이 그보다 짧고, 더 오래된 회차가 남아 있는가(baseUpTo: 받아 둔 첫 회차의 바로 앞 회차).
+// 1회부터 다 갖고 있으면(baseUpTo 0) 더 받을 것이 없다.
+export function patternShort(officialCount, baseUpTo) {
+  return baseUpTo > 0 && officialCount < PATTERN_DEEP;
+}
+// 공개판 패턴 칸 위에 적을 안내를 고른다(글은 app.js가 쓴다).
+//   remote  기록을 조금씩 받아 두는 공개판인가(아티팩트판은 기록을 통째로 싣는다)
+//   full    최근 500회까지 다 볼 수 있었나(analyzePattern의 full)
+//   deep    더 오래된 기록 받기의 상태: 'loading' 받는 중 · 'stopped' 이번에는 다 받지 못함 · 'done' 더 받을 것이 없음
+//   changed 이번에 연 동안 기록을 더 받아서 예상이 달라졌나(패턴 게임을 새로 뽑았다)
+// → { changed, wait }
+//   changed 예상이 달라져 번호를 새로 뽑았다고 알린다. 기록을 다 받았는지와는 따로 본다(300회까지만 받고 멈춰도 달라질 수 있다).
+//   wait    '' 다 봤음 · 'loading' 더 받는 중 · 'stopped' 다음에 이어 받음 · 'short' 받을 기록이 더 없는데 500회보다 짧음
+export function patternNotice({ remote, full, deep, changed }) {
+  const wait = full ? '' : !remote || deep === 'done' ? 'short' : deep === 'stopped' ? 'stopped' : 'loading';
+  return { changed: Boolean(remote && changed), wait };
+}
+// 공개판: 같은 회차의 예상이 '기록을 더 받아서' 달라졌는가. 그러면 패턴 게임도 새로 뽑히므로 그 까닭을 화면에 적는다.
+//   shown 지난번에 낸 예상을 적어 둔 것 { next: 예상한 회차, predicted: '1·2·1·1·1', len: 그때 살펴볼 수 있던 회차 수 }
+//   p     지금의 분석(analyzePattern)
+// 다른 회차의 예상이었거나(새 회차가 들어옴), 살펴볼 수 있는 기록이 길어지지 않았으면 거짓이다.
+// 앱을 닫았다 다시 열어도 알 수 있게 적어 둔 값과 견준다(받는 도중에 앱을 닫으면 다음에 열 때 달라져 있다).
+export function patternMoved(shown, p) {
+  if (!shown || typeof shown !== 'object') return false;
+  // 적어 둔 값이 망가져 있으면(회차 수가 정수가 아님 등) 견주지 않는다: 잘못 알리느니 알리지 않는다
+  if (typeof shown.predicted !== 'string' || !Number.isInteger(shown.len) || shown.len < 1) return false;
+  return shown.next === p.nextNo && p.len > shown.len && shown.predicted !== p.predicted.join('·');
+}
+// 501~1256회 756번에 같은 방법을 미리 써 본 결과(화면에 적는다). 다섯 칸이 모두 맞은 회차 수와 맞은 칸의 합.
+// test/core-pattern.test.mjs가 기록으로 다시 계산해 대조한다.
+export const PATTERN_CHECK = { from: 501, to: 1256, n: 756, exact: 10, matched: 1380 };
 const PICKS = 6; // 한 회차의 본번호 개수
-const PRIOR_WEIGHT = 2; // 같았던 경우가 적을 때 추첨 방식상의 확률을 섞는 무게(경우 2번어치)
+const PRIOR_WEIGHT = 2; // 집계에 추첨 방식상의 확률을 섞는 무게(회차 2번어치). 한 번도 안 나온 개수의 가능성이 0이 되지 않게 한다
 const SCORE_TIE = 1e-10; // 점수 차가 이보다 작으면 같은 점수로 본다
 
 // n번이 몇 번째 번호대인지(0~4). 공 색 구간(colorBand)을 그대로 쓴다.
@@ -403,8 +445,11 @@ function choose(n, k) {
 const ALL_WAYS = choose(MAX_NUMBER, PICKS); // 8,145,060
 // 한 구성(번호대별 개수)으로 만들 수 있는 6개 조합의 수
 const waysOf = (comp) => comp.reduce((p, k, b) => p * choose(BANDS[b].size, k), 1);
-// 추첨 방식만으로 따진, 번호대 b에서 k개가 나올 확률
-const chance = (b, k) => (choose(BANDS[b].size, k) * choose(MAX_NUMBER - BANDS[b].size, PICKS - k)) / ALL_WAYS;
+// 추첨 방식만으로 따진(번호가 고르게 뽑힐 때), 번호대 b에서 k개가 나올 확률
+export function bandChance(b, k) {
+  return (choose(BANDS[b].size, k) * choose(MAX_NUMBER - BANDS[b].size, PICKS - k)) / ALL_WAYS;
+}
+const chance = bandChance;
 
 // 다섯 칸의 합이 6인 구성 전부(사전순, 210가지)
 const ALL_COMPOSITIONS = (() => {
@@ -442,40 +487,73 @@ export function bestComposition(P) {
   return [...best.comp];
 }
 
-// upToNo회에서 끝나는 최근 size회로 다음 회차의 번호대별 개수를 예상한다(upToNo를 안 주면 마지막 회차까지).
-// 번호대마다 '그 번호대가 upToNo회와 같은 개수였던 회차'의 바로 다음 회차에 몇 개가 나왔는지 세고(tally),
-// 같았던 경우가 적으면 추첨 방식상의 확률을 조금 섞어, 다섯 칸의 합이 6이 되는 구성 가운데 가장 그럴듯한 것을 고른다.
-// draws에는 이 구간의 회차만 있어도 된다(공개판). 기록이 없으면 null.
-export function analyzePattern(draws, upToNo, size = PATTERN_WINDOW) {
+// upToNo회까지의 기록으로 다음 회차의 번호대별 개수를 예상한다(upToNo를 안 주면 마지막 회차까지).
+// draws는 회차 순서여야 하고, upToNo회에서 거꾸로 회차가 이어진 데까지만 쓴다(가장 넓은 구간인 500회까지).
+// 공개판처럼 최근 회차만 있어도 된다: 기록이 짧으면 볼 수 있는 구간까지만 본다(full이 false). 기록이 없으면 null.
+// 번호대마다(bands):
+//   recent   최근 10회의 개수(옛 회차부터)
+//   steps    거친 구간들(짧은 것부터, 멈춘 구간까지): { span 회차 수, tally[k] k개가 나온 회차 수, top 가장 잦은 개수,
+//            second 둘째, lead 둘의 차이, gap 뚜렷하다고 보는 기준, clear 뚜렷한가 }
+//            가장 잦은 개수가 여럿이면 추첨 방식상 더 흔한 개수를 앞에 둔다.
+//   span·clear·top·second·lead·gap·tally   정한 구간(steps의 마지막)의 값. 끝까지 뚜렷하지 않으면 가장 넓은 구간의 값(clear가 false).
+//   predicted 예상 개수, adjusted 합을 6으로 맞추느라 가장 잦은 개수와 달라졌나, hits 예상한 개수가 정한 구간에 나온 횟수
+// 예상(predicted): 번호대별 가능성 = (정한 구간의 집계 + 추첨 방식상의 확률 2회분) ÷ (회차 수 + 2).
+// 다섯 칸의 합이 6이 되는 구성 가운데 그 가능성의 곱이 가장 큰 것을 고른다. topSum은 가장 잦은 개수의 합이다.
+export function analyzePattern(draws, upToNo) {
   const upTo = upToNo ?? (draws.length ? draws[draws.length - 1][0] : 0);
-  const win = draws.filter((d) => d[0] > upTo - size && d[0] <= upTo);
-  if (win.length === 0 || win[win.length - 1][0] !== upTo) return null;
-  const comps = win.map((d) => patternCounts(d.slice(2, 8)));
-  const previous = comps[comps.length - 1];
+  let at = draws.length - 1;
+  while (at >= 0 && draws[at][0] > upTo) at--;
+  if (at < 0 || draws[at][0] !== upTo) return null;
+  // comps[0]이 upTo회, comps[1]이 그 앞 회차 …
+  const comps = [];
+  for (let i = at; i >= 0 && comps.length < DEEPEST && draws[i][0] === upTo - comps.length; i--) comps.push(patternCounts(draws[i].slice(2, 8)));
+  const len = comps.length;
+  const spans = PATTERN_SPANS.filter((span) => span <= len);
+  if (spans.length === 0) spans.push(len); // 10회도 안 되는 기록: 있는 만큼만
   const P = [];
   const bands = BANDS.map((band, b) => {
     const tally = new Array(PICKS + 1).fill(0);
-    let cases = 0;
-    for (let t = 0; t + 1 < comps.length; t++) {
-      if (win[t + 1][0] !== win[t][0] + 1 || comps[t][b] !== previous[b]) continue;
-      tally[comps[t + 1][b]]++;
-      cases++;
+    const steps = [];
+    let counted = 0;
+    for (const span of spans) {
+      for (; counted < span; counted++) tally[comps[counted][b]]++;
+      const [top, second] = tally.map((_, k) => k).sort((x, y) => tally[y] - tally[x] || chance(b, y) - chance(b, x) || x - y);
+      const lead = tally[top] - tally[second];
+      const gap = patternGap(span);
+      steps.push({ span, tally: [...tally], top, second, lead, gap, clear: lead >= gap });
+      if (lead >= gap) break;
     }
-    P.push(tally.map((count, k) => (count + PRIOR_WEIGHT * chance(b, k)) / (cases + PRIOR_WEIGHT)));
-    return { ...band, previous: previous[b], predicted: 0, cases, hits: 0, tally };
+    const used = steps[steps.length - 1];
+    P.push(used.tally.map((count, k) => (count + PRIOR_WEIGHT * chance(b, k)) / (used.span + PRIOR_WEIGHT)));
+    return {
+      ...band,
+      recent: comps.slice(0, 10).map((c) => c[b]).reverse(),
+      steps,
+      span: used.span,
+      clear: used.clear,
+      top: used.top,
+      second: used.second,
+      lead: used.lead,
+      gap: used.gap,
+      tally: used.tally,
+      predicted: 0,
+      adjusted: false,
+      hits: 0,
+    };
   });
   const predicted = bestComposition(P);
   bands.forEach((band, b) => {
     band.predicted = predicted[b];
+    band.adjusted = predicted[b] !== band.top;
     band.hits = band.tally[predicted[b]];
   });
   return {
-    from: win[0][0],
     to: upTo,
-    len: win.length,
     nextNo: upTo + 1,
-    previous,
+    len, // 쓴 기록의 회차 수(이어진 회차, 최대 500)
+    full: len >= DEEPEST, // 가장 넓은 구간까지 볼 수 있었나
     predicted,
+    topSum: bands.reduce((sum, band) => sum + band.top, 0),
     bands,
     odds: waysOf(predicted) / ALL_WAYS, // 이 구성이 추첨 방식상 나올 확률
     bestOdds: BEST_WAYS / ALL_WAYS, // 가장 흔한 구성의 확률
@@ -946,14 +1024,14 @@ export function gamesToRedraw(saved, basis, poolNumbers, predicted, statLists, r
 }
 
 // 최근 k회에 같은 방법을 미리 썼다면 번호대별 개수가 얼마나 맞았는지 되돌아본다(최신 회차부터).
-// 회차마다 그 직전 size회만으로 예상한다. 직전 size회가 다 있지 않은 회차부터는 세지 않는다.
+// 회차마다 그 직전까지의 기록만으로 예상한다. 직전 500회(가장 넓은 구간)가 다 있지 않은 회차부터는 세지 않는다.
 // exact: 다섯 칸이 모두 맞은 회차 수, matched: 맞은 칸의 합, average: 한 회차에 맞은 칸 수의 평균.
-export function reviewPattern(draws, k = PATTERN_WINDOW, size = PATTERN_WINDOW) {
+export function reviewPattern(draws, k = PATTERN_WINDOW) {
   const items = [];
   for (let i = draws.length - 1; i >= 0 && items.length < k; i--) {
     const d = draws[i];
-    const before = analyzePattern(draws, d[0] - 1, size);
-    if (!before || before.len < size) break;
+    const before = analyzePattern(draws, d[0] - 1);
+    if (!before || !before.full) break;
     const actual = patternCounts(d.slice(2, 8));
     const matched = actual.filter((c, b) => c === before.predicted[b]).length;
     items.push({ no: d[0], predicted: before.predicted, actual, matched });

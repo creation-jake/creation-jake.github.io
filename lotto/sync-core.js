@@ -2,11 +2,15 @@
 // 공개판(핸드폰이 직접 받는 방식)은 기록 전체 대신 history = { base, draws }만 갖는다.
 //   draws : 최근 회차들(base.upTo + 1회부터 끊기지 않고 이어짐)
 //   base  : { upTo, counts } = 1~upTo회의 번호별 출현 횟수(공식 '번호별 통계'에서 받음)
-import { checkDraws, countNumbers, drawDate, expectedLatestNo, historyShort, PATTERN_WINDOW } from './lotto-core.js';
+import { checkDraws, countNumbers, drawDate, expectedLatestNo, historyShort, patternShort, PATTERN_DEEP, PATTERN_WINDOW } from './lotto-core.js';
 
 // 받아 두는 회차 수. 출현율 패턴(최근 52회 + 그 직전 100회 = 152회)과 지난 10회 되돌아보기(110회)에 필요한 만큼에 여유를 둔다.
 export const KEEP = 160;
-const MAX_KEPT = 2 * KEEP; // 이보다 많이 쌓이면 오래된 회차를 바탕 횟수에 합친다
+// 패턴 분석이 최근 500회까지 넓혀 볼 수 있게 받아 두는 깊이: 500회 + 되짚어 보는 52회 + 여유.
+// 처음에는 KEEP회만 받아 화면을 띄우고, 그 뒤에 loadOlder로 조금씩 더 받아 채운다.
+export const DEEP = PATTERN_DEEP;
+const MAX_KEPT = DEEP + KEEP; // 이보다 많이 쌓이면 오래된 회차를 바탕 횟수에 합친다
+const OLDER_CHUNK = 50; // loadOlder가 한 번에 받는 회차 수(회차 목록 5쪽)
 const WINDOW_SIZES = [100, 30, 10];
 const zeros = () => new Array(46).fill(0);
 const lastNoOf = (draws) => draws[draws.length - 1][0];
@@ -283,9 +287,90 @@ export async function syncNewer({ history, nowMs, fetchNewer, fetchOfficialCount
   }
 }
 
+// 받아 둔 회차가 패턴 분석(최근 500회까지)에 모자라고, 더 오래된 회차가 남아 있는가. 그러면 loadOlder로 조금씩 더 받는다.
+export function needsDeep(history) {
+  return patternShort(history.draws.length, history.base.upTo);
+}
+
+// 받아 둔 기록 앞에 더 오래된 회차를 chunk회(기본 50회) 붙인다. 넘겨받은 history는 건드리지 않고 새 기록을 돌려준다.
+// 사이트에 부담을 주지 않게 한 번에 조금만 받는다: 회차 목록 5쪽 + 그 구간의 공식 통계 1번, 모두 하나씩 차례로.
+// 여러 번 부르면 이어서 받는다(부를 때마다 저장해 두면 중간에 끊겨도 다음에 이어 받을 수 있다).
+//  - 받은 회차가 빠짐없이 이어지고 번호·날짜가 올바른지, 그 구간의 번호별 횟수가 공식 통계와 같은지 확인한다.
+//    다르면 붙이지 않고 오류(err.mismatch = true). 통신이 끊긴 것 같은 오류는 그대로 던진다.
+//  - 바탕 횟수는 붙인 회차만큼 뺀다(바탕 횟수는 처음 받을 때 공식 통계에서 받은 값이다).
+//  - 더 받을 것이 없으면(1회까지 다 있음) 묻지 않고 history를 그대로 돌려준다.
+export async function loadOlder({ history, fetchOlder, fetchOfficialCounts, pause = async () => {}, chunk = OLDER_CHUNK }) {
+  const { base, draws } = history;
+  const first = draws[0][0];
+  if (base.upTo !== first - 1) throw mismatch('바탕 정보가 받은 회차와 이어지지 않아요.');
+  if (first <= 1) return history;
+  const from = Math.max(1, first - chunk);
+  const byNo = new Map();
+  let cursor = first;
+  // 한 쪽이 10회다. 쪽마다 회차가 덜 와도 끝없이 묻지 않게 쪽 수를 정해 둔다.
+  for (let page = 0; cursor > from && page < Math.ceil(chunk / 10) + 2; page++) {
+    await pause();
+    const older = (await fetchOlder(cursor)).filter((d) => d[0] < cursor);
+    if (older.length === 0) break;
+    for (const d of older) byNo.set(d[0], d);
+    cursor = Math.min(...older.map((d) => d[0]));
+  }
+  if (cursor > from) throw new Error(`더 오래된 회차를 받지 못했어요(${cursor - 1}회에서 멈춤).`);
+  const added = [...byNo.values()].filter((d) => d[0] >= from).sort((a, b) => a[0] - b[0]);
+  const problems = checkDraws(added, from);
+  if (problems.length) throw mismatch(`받은 기록 검사 실패: ${problems[0]}`);
+  if (added.length !== first - from) throw mismatch(`받은 기록 검사 실패: ${from}~${first - 1}회 가운데 빠진 회차가 있어요.`);
+  for (const d of added) {
+    const off = daysOffSchedule(d);
+    if (off > 6) throw mismatch(`${d[0]}회 추첨일 ${d[1]}이 예정일 ${drawDate(d[0])}과 ${off}일이나 달라요.`);
+  }
+  const mine = countNumbers(added, from, first - 1);
+  await pause();
+  if (!sameCounts(await fetchOfficialCounts(from, first - 1), mine)) throw mismatch(`공식 통계와 달라요(${from}~${first - 1}회).`);
+  const upTo = from - 1;
+  const counts = base.counts.map((c, n) => c - mine[n]);
+  if (counts.some((c) => c < 0) || (upTo === 0 && counts.some((c) => c !== 0))) throw mismatch('바탕 횟수가 받은 회차와 맞지 않아요.');
+  // 붙인 회차 안에 든 '마지막 출현 회차'는 이제 받은 회차에서 알 수 있다
+  const lastSeen = (base.lastSeen ?? zeros()).map((no) => (no > upTo ? 0 : no));
+  return { base: { upTo, counts, lastSeen }, draws: [...added, ...draws] };
+}
+
+// 더 오래된 회차를 패턴 분석에 필요한 깊이(DEEP)까지 chunk회씩 이어 받는다(loadOlder를 되풀이한다).
+//   alive()          이 일을 계속해도 되는가. 거짓이 되면(그사이 다른 확인이 시작됨) 다음 요청을 보내지 않고 끝낸다.
+//   onChunk(history) 한 묶음을 다 받을 때마다 그때까지의 기록을 넘긴다(저장은 부르는 쪽에서: 중간에 끊겨도 이어 받게).
+// 돌려주는 값: { history, stale, stopped }  history는 마지막으로 넘긴 기록(하나도 못 받았으면 넘겨받은 그대로)
+//   stale   alive()가 거짓이 되어 그만뒀다. 받던 묶음은 버렸다. 부른 쪽은 화면과 상태를 건드리지 말아야 한다
+//           (새로 시작한 확인이 맡는다). 그만두게 된 뒤에 난 오류도 여기에 든다.
+//   stopped 통신이 끊기거나 공식 통계와 달라서, 또는 더 받아지지 않아서 다 채우지 못했다. 다음에 다시 부르면 이어 받는다.
+export async function loadDeep({ history, alive = () => true, onChunk = () => {}, fetchOlder, fetchOfficialCounts, pause = async () => {}, chunk = OLDER_CHUNK }) {
+  // 요청을 보내기 바로 앞에서 한 번 더 본다(쉬는 사이에 그만두게 됐을 수 있다)
+  const whileAlive =
+    (ask) =>
+    async (...args) => {
+      if (!alive()) throw new Error('다른 확인이 시작됐어요.');
+      return ask(...args);
+    };
+  const site = { fetchOlder: whileAlive(fetchOlder), fetchOfficialCounts: whileAlive(fetchOfficialCounts), pause, chunk };
+  let now = history;
+  try {
+    while (needsDeep(now)) {
+      const next = await loadOlder({ history: now, ...site });
+      if (!alive()) return { history: now, stale: true, stopped: false };
+      // 더 받아지지 않으면(저장된 기록이 망가졌을 때) 끝없이 돌지 않게 멈춘다
+      if (next.draws.length <= now.draws.length) return { history: now, stale: false, stopped: true };
+      now = next;
+      onChunk(now);
+    }
+  } catch {
+    return alive() ? { history: now, stale: false, stopped: true } : { history: now, stale: true, stopped: false };
+  }
+  return { history: now, stale: false, stopped: false };
+}
+
 // 받은 회차가 너무 많이 쌓이면 오래된 것을 바탕 정보에 합쳐 keep회만 남긴다(계산 결과는 같다).
 // 합친 회차의 번호별 횟수와 마지막 출현 회차를 바탕 정보에 적어 둔다.
-export function compact(history, keep = KEEP, max = MAX_KEPT) {
+// 기본은 패턴 분석이 500회를 다 볼 수 있는 깊이(DEEP)를 남긴다.
+export function compact(history, keep = DEEP, max = MAX_KEPT) {
   const { base, draws } = history;
   if (draws.length <= max) return history;
   const cut = draws.length - keep;
