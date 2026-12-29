@@ -6,8 +6,15 @@ export const KIND_NAME = Object.freeze({ q: '자동', m: '수동', s: '반자동
 // 금액이 정해져 있는 등수. 1~3등은 회차마다 달라서 적지 않는다.
 export const FIXED_PRIZE = Object.freeze({ 4: '5만 원', 5: '5천 원' });
 
+// 알려진 모양과 다른 점의 이름과, 화면의 주의 글 괄호 안에 늘어놓을 짧은 이름(QR에서 읽은 글자·번호는 담지 않는다)
+export const ODD_NOTE = Object.freeze({
+  letter: '처음 보는 게임 종류 표시',
+  zero: '빈 칸의 표시',
+  order: '번호가 적힌 차례',
+});
+const ODD_ORDER = ['letter', 'zero', 'order'];
+
 const SLOT_NAMES = ['A', 'B', 'C', 'D', 'E'];
-const SERIAL_DIGITS = 10; // 알려진 용지의 발권번호 자릿수
 // 용지 QR에 쓰인 주소들(지금: m.dhlottery.co.kr, 예전: qr.dhlottery.co.kr, qr.645lotto.net, qr.nlotto.co.kr).
 // 이 주소로 로또 용지인지 알아볼 뿐이고, 주소를 열지는 않는다.
 const HOSTS = ['dhlottery.co.kr', '645lotto.net', 'nlotto.co.kr'];
@@ -15,12 +22,15 @@ const HOSTS = ['dhlottery.co.kr', '645lotto.net', 'nlotto.co.kr'];
 const fail = (reason) => ({ ok: false, reason });
 
 // 로또 6/45 용지의 QR 글을 읽는다(공식 문서는 없고 공개 자료로 대조한 모양):
-//   http://m.dhlottery.co.kr/?v= + 회차 4자리 + (글자 1 + 번호 2자리 × 6) × 5칸 + 발권번호
+//   http://m.dhlottery.co.kr/?v= + 회차 4자리 + (글자 1 + 번호 2자리 × 6) × 5칸까지 + 발권번호
 //   글자: q 자동, m 수동, s 반자동, n 빈 칸(번호 자리가 모두 0)
 // 회차와 게임만 꺼낸다. 발권번호는 읽지 않고, QR 원문도 결과에 담지 않는다.
-//   → { ok: true, drawNo, games: [{ slot: 'A'~'E', kind: 'q' | 'm' | 's' | '', numbers: [오름차순 6개] }], unusual }
-//      unusual: 읽히기는 했지만 위의 알려진 모양(다섯 칸 + 발권번호 열 자리, 글자 q·m·s·n)과 다르다.
-//      이런 글은 칸의 경계가 어긋났을 수 있으므로, 화면이 용지의 번호와 꼭 견줘 보라고 알린다.
+// 칸 수(1~5)와 발권번호 자릿수는 따지지 않는다: 칸은 글자로 시작해 경계가 분명하고 발권번호는 쓰지 않는 값이다.
+//   (공개 자료로는 "다섯 칸 + 발권번호 열 자리"였는데, 2026-12-29에 실제 용지가 이 모양과 어딘가 달랐다. 어디인지는 모른다.)
+//   → { ok: true, drawNo, games: [{ slot: 'A'~'E', kind: 'q' | 'm' | 's' | '', numbers: [오름차순 6개] }], unusual, odd }
+//      odd: 알려진 모양과 다른 점의 이름들(ODD_NOTE의 열쇠). 'letter' 처음 보는 종류 글자 · 'zero' 번호가 모두 0인데 빈 칸 글자가 아님
+//        · 'order' 번호가 작은 수부터 적혀 있지 않음(알려진 용지는 작은 수부터다. 자리가 밀려 읽혔을 때의 낌새이기도 하다)
+//      unusual: odd가 하나라도 있다. 화면은 결과를 그대로 보여 주면서, 읽은 번호를 용지와 꼭 견줘 보라고 알린다.
 //   → { ok: false, reason }
 //      'empty' 글이 없음 · 'not-lotto' 복권 용지의 QR이 아님 · 'pension' 연금복권 · 'other' 로또 6/45가 아닌 복권
 //      'broken' 로또 6/45 모양인데 번호가 올바르지 않음(틀린 번호로 판정하지 않게 읽지 않는다)
@@ -48,24 +58,26 @@ export function parseTicket(text) {
   const drawNo = Number(m[1]);
   const slots = m[2].match(/[a-z]\d{12}/g);
   if (drawNo < 1 || slots.length > SLOT_NAMES.length) return fail('broken');
-  let unusual = slots.length !== SLOT_NAMES.length || m[3].length !== SERIAL_DIGITS;
+  const odd = new Set();
 
   const games = [];
   for (const [i, part] of slots.entries()) {
     const letter = part[0];
     const digits = part.slice(1);
     if (/^0+$/.test(digits)) {
-      if (letter !== 'n') unusual = true; // 빈 칸인데 빈 칸 표시가 아니다
+      if (letter !== 'n') odd.add('zero'); // 빈 칸인데 빈 칸 표시가 아니다
       continue;
     }
     if (letter === 'n') return fail('broken'); // 빈 칸 표시인데 번호가 있다
     const numbers = digits.match(/\d{2}/g).map(Number);
     if (numbers.some((n) => n < 1 || n > 45) || new Set(numbers).size !== 6) return fail('broken');
-    if (!(letter in KIND_NAME)) unusual = true;
+    if (!(letter in KIND_NAME)) odd.add('letter');
+    if (numbers.some((n, k) => k > 0 && n < numbers[k - 1])) odd.add('order');
     games.push({ slot: SLOT_NAMES[i], kind: letter in KIND_NAME ? letter : '', numbers: numbers.sort((a, b) => a - b) });
   }
   if (!games.length) return fail('broken');
-  return { ok: true, drawNo, games, unusual };
+  const list = ODD_ORDER.filter((name) => odd.has(name));
+  return { ok: true, drawNo, games, unusual: list.length > 0, odd: list };
 }
 
 export const rankName = (rank) => (rank >= 1 && rank <= 5 ? `${rank}등` : '낙첨');

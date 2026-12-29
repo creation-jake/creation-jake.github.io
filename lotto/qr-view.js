@@ -20,6 +20,7 @@ import {
   scanReport,
   KIND_NAME,
   FIXED_PRIZE,
+  ODD_NOTE,
 } from './qr-core.js';
 
 const SCAN_GAP_MS = 60; // 카메라 화면을 한 번 읽고 쉬는 시간
@@ -113,8 +114,7 @@ const signature = (outcome) => (outcome.kind === 'result' ? JSON.stringify(outco
 // fetchDraw(no): 받아 둔 기록에 없는 회차를 그때 받아 오는 함수(확인된 당첨번호가 없으면 null, 못 받으면 오류). 없으면 받아 보지 않는다.
 // live: 카메라로 바로 비추기를 넣을지. false면 사진으로만 읽는다.
 export function createQrView({ root, ball, official, fetchDraw = null, live = true }) {
-  // sure: 알려진 모양과 다른 QR의 번호를 사용자가 용지와 같다고 확인했는가
-  const ui = { ticket: null, outcome: null, sure: false, camera: 'off' };
+  const ui = { ticket: null, outcome: null, camera: 'off' };
   let scanner = null; // qr-scanner(처음 쓸 때 받는다)
   let worker = null; // 앱이 가져온 해독기(qr-scanner의 워커)
   let native = null; // 기기의 해독기(BarcodeDetector). 있는 브라우저에서만
@@ -880,25 +880,21 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     asked += 1; // 받아 오던 답도 버린다
     ui.ticket = null;
     ui.outcome = null;
-    ui.sure = false;
     $('qr-out').innerHTML = '';
   }
 
+  // 읽은 용지는 바로 견준다(단추를 눌러 확인받는 단계는 두지 않는다: 2026-12-29 사용자 요청).
+  // 알려진 모양과 다른 QR도 바로 견주되, 읽은 번호가 용지와 같은지 봐 달라고 알린다.
   function accept(ticket) {
     ui.ticket = ticket;
-    ui.sure = !ticket.unusual;
-    if (ui.sure) {
-      judge();
-      say(ui.outcome.kind === 'checking' ? 'QR을 읽었어요. 당첨번호를 받고 있어요.' : 'QR을 읽었어요.');
-    } else {
-      // 알려진 모양과 다른 QR은 칸의 경계가 어긋나 번호가 틀리게 읽혔을 수 있다.
-      // 읽은 번호를 먼저 보여 주고, 용지와 같다고 확인받은 뒤에만 견준다(그 전에는 당첨·낙첨을 말하지 않는다).
-      asked += 1;
-      ui.outcome = { kind: 'confirm' };
-      say('QR을 읽었어요. 읽은 번호가 용지와 같은지 먼저 견줘 주세요.');
-    }
+    judge();
+    const read = ui.outcome.kind === 'checking' ? 'QR을 읽었어요. 당첨번호를 받고 있어요.' : 'QR을 읽었어요.';
+    say(ticket.unusual ? `${read} 읽은 번호가 용지와 같은지도 견줘 주세요.` : read);
     paintResult(true);
   }
+
+  // 판정 글. 알려진 모양과 다른 QR은 "읽은 번호로는"이라고 밝힌다(읽은 번호가 용지와 다르면 판정도 다르다).
+  const verdictOf = (ticket, result) => `${ticket.unusual ? '읽은 번호로는 ' : ''}${verdictHtml(result, ticket.games.length)}`;
 
   // 지금 읽어 둔 용지를 무엇으로 견줄지 정한다. 받아 둔 공식 기록이 먼저고, 거기 없는 회차는(받아 올 수 있으면) 받아 본다.
   function judge() {
@@ -945,7 +941,7 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
   function announce(again = false) {
     const { ticket, outcome } = ui;
     const no = ticket.drawNo;
-    if (outcome.kind === 'result') say(`${no}회 확인 결과가 ${again ? '바뀌었어요' : '나왔어요'}. ${plain(verdictHtml(outcome.result, ticket.games.length))}`);
+    if (outcome.kind === 'result') say(`${no}회 확인 결과가 ${again ? '바뀌었어요' : '나왔어요'}. ${plain(verdictOf(ticket, outcome.result))}`);
     else if (outcome.kind === 'checking') say('당첨번호를 받고 있어요.');
     else if (outcome.kind === 'unknown') say(whyParts(no, outcome.why)[0]);
     else if (outcome.kind === 'future') say(`${no}회는 아직 추첨 전이에요.`);
@@ -978,10 +974,10 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     if (!ticket || !outcome) return '';
     const no = ticket.drawNo;
     const result = outcome.kind === 'result' ? outcome.result : null;
-    // 제목과 판정. 초점이 제목으로 갈 때 판정도 함께 읽히게 잇는다(aria-describedby).
+    // 제목과 판정. 초점이 제목으로 갈 때 판정도(모양이 다른 QR은 주의 글도) 함께 읽히게 잇는다(aria-describedby).
     const head = (title, date, verdict) => `
         <div class="card-head">
-          <h2 id="qr-res-h" tabindex="-1" aria-describedby="qr-verdict">${title}${date ? `<span class="range">${dots(date)} 추첨</span>` : ''}</h2>
+          <h2 id="qr-res-h" tabindex="-1" aria-describedby="qr-verdict${ticket.unusual ? ' qr-caution' : ''}">${title}${date ? `<span class="range">${dots(date)} 추첨</span>` : ''}</h2>
           <p class="verdict" id="qr-verdict">${verdict}</p>
         </div>`;
     const mine = `
@@ -991,18 +987,14 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
         </div>`;
     const card = (inner) => `<section class="card" aria-labelledby="qr-res-h">${inner}</section>`;
 
-    if (outcome.kind === 'confirm') {
-      return card(`${head(`${no}회 용지로 읽혔어요`, '', '알려진 로또 용지와 모양이 다른 QR이에요. 회차나 번호가 잘못 읽혔을 수 있어요.')}
-        <p class="caution">아래 번호와 위의 회차가 용지에 찍힌 것과 같은지 견줘 주세요. 같을 때만 아래 단추를 눌러 결과를 보세요. 다르면 판매점이나 동행복권에서 확인해 주세요.</p>
-        ${mine}
-        <button class="btn primary" type="button" data-act="qr-confirm">용지와 같아요, 결과 보기</button>`);
-    }
-    // 번호를 확인받은 용지에는 그 사실을 남긴다
-    const note = (text) => (ticket.unusual ? `<p class="caution">${text}</p>` : '');
-    const checked = note('알려진 모양과 다른 QR이에요. 아래는 용지와 같다고 확인하신 번호예요.');
+    // 알려진 모양과 다른 QR: 결과는 그대로 보여 주되, 읽은 번호를 용지와 견줘 보라고 알린다.
+    // 무엇이 달랐는지도 이름으로 적는다(QR에서 읽은 글자·번호를 더 적지는 않는다).
+    const checked = ticket.unusual
+      ? `<p class="caution" id="qr-caution">이 QR은 알려진 로또 용지와 다른 데가 있어요(${ticket.odd.map((name) => ODD_NOTE[name]).join(', ')}). 위의 회차와 아래 '내 번호'가 용지에 찍힌 것과 같은지 꼭 견줘 주세요. 다르면 판매점이나 동행복권에서 확인해 주세요.</p>`
+      : '';
     if (result) {
       const withBonus = result.games.some((g) => g.bonusHit);
-      return card(`${head(`${no}회 확인 결과`, result.date, verdictHtml(result, ticket.games.length))}${note('알려진 모양과 다른 QR이라, 용지와 같다고 확인하신 번호로 견줬어요.')}
+      return card(`${head(`${no}회 확인 결과`, result.date, verdictOf(ticket, result))}${checked}
         <div class="group">
           <h3>당첨번호</h3>
           <ul class="balls six">${result.numbers.map((n) => `<li>${ball(n)}</li>`).join('')}<li class="bonus">${ball(result.bonus, 'sm')}<small>보너스</small></li></ul>
@@ -1094,10 +1086,8 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     if (act === 'qr-camera') {
       if (ui.camera === 'off') startCamera();
       else leave();
-    } else if (act === 'qr-recheck' || act === 'qr-confirm') {
+    } else if (act === 'qr-recheck') {
       if (!ui.ticket) return;
-      if (act === 'qr-confirm') ui.sure = true; // 읽은 번호가 용지와 같다고 확인했다
-      if (!ui.sure) return;
       judge();
       paintResult(false);
       announce();
@@ -1122,7 +1112,7 @@ export function createQrView({ root, ball, official, fetchDraw = null, live = tr
     // 공식 기록이 바뀌었거나 화면을 다시 그릴 때: 읽어 둔 용지를 지금의 기록으로 다시 본다. 새로 받아 오지는 않는다.
     update() {
       const { ticket, outcome } = ui;
-      if (!ticket || !outcome || !ui.sure) return; // 번호를 확인받는 동안에는 견주지 않는다
+      if (!ticket || !outcome) return;
       const status = ticketStatus(ticket.drawNo, official(), Date.now());
       if (status.state === 'drawn') {
         // 이미 이 기록으로 견줬으면 그대로 둔다. 기록이 바로잡혔거나, 따로 받아 온 번호로 견줬거나, 기다리던 용지면 다시 견준다.
